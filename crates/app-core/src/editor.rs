@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::fs::{format_permissions, modified_secs};
+use crate::fs::{format_permissions, modified_secs, LineEnding, TextEncoding};
 use crate::models::AppError;
 
 /// Metadata returned after a successful editor save or save-as operation.
@@ -18,6 +18,58 @@ pub struct SaveFileResult {
     pub modified_unix_secs: Option<u64>,
     pub permissions: String,
     pub preserved_permissions: bool,
+    pub encoding: TextEncoding,
+    pub line_ending: LineEnding,
+}
+
+fn apply_line_ending(content: &str, line_ending: LineEnding) -> String {
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    match line_ending {
+        LineEnding::Lf | LineEnding::Mixed => normalized,
+        LineEnding::CrLf => normalized.replace('\n', "\r\n"),
+        LineEnding::Cr => normalized.replace('\n', "\r"),
+    }
+}
+
+fn encode_for_save(text: &str, encoding: TextEncoding) -> Result<Vec<u8>, AppError> {
+    match encoding {
+        TextEncoding::Utf8 => Ok(text.as_bytes().to_vec()),
+        TextEncoding::Utf8Bom => {
+            let mut out = Vec::with_capacity(3 + text.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(text.as_bytes());
+            Ok(out)
+        }
+        TextEncoding::Utf16Le => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            Ok(out)
+        }
+        TextEncoding::Utf16Be => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            Ok(out)
+        }
+        TextEncoding::Latin1 => {
+            let mut out = Vec::with_capacity(text.len());
+            for ch in text.chars() {
+                let code = ch as u32;
+                if code > 0xFF {
+                    return Err(AppError::InvalidInput(format!(
+                        "character '{ch}' cannot be encoded in ISO-8859-1 without data loss; use Save As or convert to UTF-8"
+                    )));
+                }
+                out.push(code as u8);
+            }
+            Ok(out)
+        }
+    }
 }
 
 fn map_io_err(path: &Path, err: std::io::Error) -> AppError {
@@ -65,11 +117,18 @@ fn resolve_save_target(path: &Path) -> Result<(PathBuf, PathBuf), AppError> {
     Ok((target_path, parent_dir))
 }
 
-/// Atomically writes UTF-8 text to `path`, preserving existing file permissions where practical.
+/// Atomically writes text to `path`, preserving existing file permissions, encoding, and line endings where practical.
 ///
 /// Never elevates privileges. Permission failures return [`AppError::PermissionDenied`] and leave
 /// any existing file untouched.
-pub fn save_file(path: &Path, content: &str) -> Result<SaveFileResult, AppError> {
+pub fn save_file(
+    path: &Path,
+    content: &str,
+    encoding: TextEncoding,
+    line_ending: LineEnding,
+) -> Result<SaveFileResult, AppError> {
+    let text_with_line_endings = apply_line_ending(content, line_ending);
+    let encoded_bytes = encode_for_save(&text_with_line_endings, encoding)?;
     let (target_path, parent_dir) = resolve_save_target(path)?;
 
     let existing_permissions = match fs::metadata(&target_path) {
@@ -107,7 +166,7 @@ pub fn save_file(path: &Path, content: &str) -> Result<SaveFileResult, AppError>
             .open(&tmp_path)
             .map_err(|err| map_io_err(&target_path, err))?;
 
-        file.write_all(content.as_bytes())
+        file.write_all(&encoded_bytes)
             .map_err(|err| map_io_err(&target_path, err))?;
         file.sync_all().map_err(|err| map_io_err(&target_path, err))?;
         drop(file);
@@ -140,6 +199,8 @@ pub fn save_file(path: &Path, content: &str) -> Result<SaveFileResult, AppError>
         modified_unix_secs: modified_secs(&saved_meta),
         permissions: format_permissions(&saved_meta),
         preserved_permissions,
+        encoding,
+        line_ending,
     })
 }
 
@@ -162,8 +223,13 @@ mod tests {
         let root = temp_dir("save-new");
         let file_path = root.join("hello.conf");
 
-        let res = save_file(&file_path, "bind = SUPER, Q, killactive\n")
-            .expect("saving new file should succeed");
+        let res = save_file(
+            &file_path,
+            "bind = SUPER, Q, killactive\n",
+            TextEncoding::Utf8,
+            LineEnding::Lf,
+        )
+        .expect("saving new file should succeed");
         assert_eq!(res.path, file_path);
         assert_eq!(res.name, "hello.conf");
         assert!(!res.preserved_permissions);
@@ -185,8 +251,13 @@ mod tests {
         fs::write(&file_path, "#!/bin/sh\necho old\n").unwrap();
         fs::set_permissions(&file_path, fs::Permissions::from_mode(0o750)).unwrap();
 
-        let res = save_file(&file_path, "#!/bin/sh\necho new\n")
-            .expect("saving writable file should succeed");
+        let res = save_file(
+            &file_path,
+            "#!/bin/sh\necho new\n",
+            TextEncoding::Utf8,
+            LineEnding::Lf,
+        )
+        .expect("saving writable file should succeed");
         assert!(res.preserved_permissions);
 
         let mode = fs::metadata(&file_path).unwrap().permissions().mode() & 0o777;
@@ -209,8 +280,13 @@ mod tests {
         fs::write(&file_path, "{ original = true; }\n").unwrap();
         fs::set_permissions(&file_path, fs::Permissions::from_mode(0o444)).unwrap();
 
-        let err = save_file(&file_path, "{ modified = true; }\n")
-            .expect_err("saving readonly file must fail");
+        let err = save_file(
+            &file_path,
+            "{ modified = true; }\n",
+            TextEncoding::Utf8,
+            LineEnding::Lf,
+        )
+        .expect_err("saving readonly file must fail");
         assert!(
             matches!(err, AppError::PermissionDenied(_)),
             "expected PermissionDenied, got {err:?}"
@@ -234,8 +310,13 @@ mod tests {
         fs::write(&file_path, "initial\n").unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
 
-        let err = save_file(&file_path, "updated\n")
-            .expect_err("saving inside chmod 555 dir must fail");
+        let err = save_file(
+            &file_path,
+            "updated\n",
+            TextEncoding::Utf8,
+            LineEnding::Lf,
+        )
+        .expect_err("saving inside chmod 555 dir must fail");
         let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o755));
 
         assert!(
@@ -252,7 +333,8 @@ mod tests {
     #[test]
     fn rejects_directory_target() {
         let root = temp_dir("dir-target");
-        let err = save_file(&root, "content").expect_err("saving to directory must fail");
+        let err = save_file(&root, "content", TextEncoding::Utf8, LineEnding::Lf)
+            .expect_err("saving to directory must fail");
         assert!(matches!(err, AppError::InvalidInput(_)));
         let _ = fs::remove_dir_all(&root);
     }
@@ -268,13 +350,51 @@ mod tests {
         fs::write(&real_path, "old\n").unwrap();
         symlink(&real_path, &link_path).unwrap();
 
-        let res = save_file(&link_path, "new\n").expect("saving through symlink should work");
+        let res = save_file(&link_path, "new\n", TextEncoding::Utf8, LineEnding::Lf)
+            .expect("saving through symlink should work");
         assert_eq!(res.path, link_path);
         assert!(fs::symlink_metadata(&link_path)
             .unwrap()
             .file_type()
             .is_symlink());
         assert_eq!(fs::read_to_string(&real_path).unwrap(), "new\n");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preserves_crlf_and_bom_encodings_on_save() {
+        let root = temp_dir("encoding-le");
+
+        let crlf_path = root.join("win.conf");
+        save_file(&crlf_path, "a\nb\n", TextEncoding::Utf8Bom, LineEnding::CrLf)
+            .expect("save UTF-8 BOM CRLF");
+        assert_eq!(
+            fs::read(&crlf_path).unwrap(),
+            b"\xEF\xBB\xBFa\r\nb\r\n"
+        );
+
+        let utf16le_path = root.join("u16le.txt");
+        save_file(&utf16le_path, "hi\n", TextEncoding::Utf16Le, LineEnding::CrLf)
+            .expect("save UTF-16 LE");
+        assert_eq!(
+            fs::read(&utf16le_path).unwrap(),
+            vec![0xFF, 0xFE, b'h', 0, b'i', 0, b'\r', 0, b'\n', 0]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_unrepresentable_latin1_characters_without_corrupting_file() {
+        let root = temp_dir("latin1-loss");
+        let file_path = root.join("legacy.txt");
+        fs::write(&file_path, b"caf\xe9\n").unwrap();
+
+        let err = save_file(&file_path, "café 🚀\n", TextEncoding::Latin1, LineEnding::Lf)
+            .expect_err("non-latin1 char must fail rather than corrupt");
+        assert!(matches!(err, AppError::InvalidInput(_)));
+        assert_eq!(fs::read(&file_path).unwrap(), b"caf\xe9\n");
 
         let _ = fs::remove_dir_all(&root);
     }

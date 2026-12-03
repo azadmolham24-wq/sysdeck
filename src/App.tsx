@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  detectLanguage,
+  findMatchIndices,
+  highlightCodeToHtml,
+  languageLabel,
+} from "./highlight";
 import "./App.css";
 
 type NavSection = "explorer" | "nixos" | "hyprland" | "backups" | "settings";
 type EntryKind = "directory" | "file" | "symlink" | "brokenSymlink" | "other";
+type TextEncoding = "utf8" | "utf8Bom" | "utf16Le" | "utf16Be" | "latin1";
+type LineEnding = "lf" | "crlf" | "cr" | "mixed";
 
 interface FileEntry {
   name: string;
@@ -35,6 +43,9 @@ interface FileContentResponse {
   size: number;
   modifiedUnixSecs: number | null;
   permissions: string;
+  encoding: TextEncoding;
+  lineEnding: LineEnding;
+  warnings: string[];
 }
 
 interface SaveFileResponse {
@@ -44,6 +55,8 @@ interface SaveFileResponse {
   modifiedUnixSecs: number | null;
   permissions: string;
   preservedPermissions: boolean;
+  encoding: TextEncoding;
+  lineEnding: LineEnding;
 }
 
 interface OpenFileTab {
@@ -55,6 +68,9 @@ interface OpenFileTab {
   size: number;
   modifiedUnixSecs: number | null;
   permissions: string;
+  encoding: TextEncoding;
+  lineEnding: LineEnding;
+  warnings: string[];
 }
 
 interface PermissionPrompt {
@@ -128,6 +144,34 @@ function isTabDirty(tab: OpenFileTab): boolean {
   return tab.path === null ? tab.content.length > 0 : tab.content !== tab.savedContent;
 }
 
+function formatEncodingLabel(enc: TextEncoding): string {
+  switch (enc) {
+    case "utf8":
+      return "UTF-8";
+    case "utf8Bom":
+      return "UTF-8 BOM";
+    case "utf16Le":
+      return "UTF-16 LE";
+    case "utf16Be":
+      return "UTF-16 BE";
+    case "latin1":
+      return "ISO-8859-1";
+  }
+}
+
+function formatLineEndingLabel(le: LineEnding): string {
+  switch (le) {
+    case "lf":
+      return "LF";
+    case "crlf":
+      return "CRLF";
+    case "cr":
+      return "CR";
+    case "mixed":
+      return "Mixed (LF)";
+  }
+}
+
 export function App() {
   const inTauri = isTauri();
   const [activeNav, setActiveNav] = useState<NavSection>("explorer");
@@ -151,6 +195,15 @@ export function App() {
   );
   const untitledCounterRef = useRef(1);
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const highlightRef = useRef<HTMLPreElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [findOpen, setFindOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [replaceQuery, setReplaceQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
   const [envSummary, setEnvSummary] = useState<EnvironmentSummary | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -202,6 +255,9 @@ export function App() {
           size: loaded.size,
           modifiedUnixSecs: loaded.modifiedUnixSecs,
           permissions: loaded.permissions,
+          encoding: loaded.encoding,
+          lineEnding: loaded.lineEnding,
+          warnings: loaded.warnings,
         };
         setOpenTabs((prev) =>
           prev.some((t) => t.path === loaded.path) ? prev : [...prev, newTab],
@@ -226,6 +282,9 @@ export function App() {
       size: 0,
       modifiedUnixSecs: null,
       permissions: "rw-r--r--",
+      encoding: "utf8",
+      lineEnding: "lf",
+      warnings: [],
     };
     setOpenTabs((prev) => [...prev, newTab]);
     setActiveTabId(id);
@@ -264,6 +323,8 @@ export function App() {
         const res = await invoke<SaveFileResponse>("save_file_content", {
           path: trimmed,
           content: contentSnapshot,
+          encoding: tab.encoding,
+          lineEnding: tab.lineEnding,
         });
 
         setOpenTabs((prev) => {
@@ -281,6 +342,8 @@ export function App() {
                   size: res.size,
                   modifiedUnixSecs: res.modifiedUnixSecs,
                   permissions: res.permissions,
+                  encoding: res.encoding,
+                  lineEnding: res.lineEnding,
                 }
               : t,
           );
@@ -419,19 +482,95 @@ export function App() {
         } else {
           handleSaveActive();
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        if (!activeFile) return;
+        e.preventDefault();
+        setFindOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
+        if (!activeFile) return;
+        e.preventDefault();
+        setFindOpen(true);
+        setReplaceOpen(true);
+      } else if (e.key === "Escape" && findOpen) {
+        setFindOpen(false);
+        setReplaceOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeFile, handleSaveActive, openSaveAsForTab]);
+  }, [activeFile, findOpen, handleSaveActive, openSaveAsForTab]);
 
-  const updateActiveContent = (nextContent: string) => {
-    if (!activeFile) return;
-    setOpenTabs((prev) =>
-      prev.map((t) =>
-        t.id === activeFile.id ? { ...t, content: nextContent } : t,
-      ),
+  const updateActiveContent = useCallback(
+    (nextContent: string) => {
+      if (!activeFile) return;
+      setOpenTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeFile.id ? { ...t, content: nextContent } : t,
+        ),
+      );
+    },
+    [activeFile],
+  );
+
+  const activeLanguage = useMemo(
+    () => (activeFile ? detectLanguage(activeFile.name) : "plaintext"),
+    [activeFile],
+  );
+
+  const matchIndices = useMemo(() => {
+    if (!activeFile || !findOpen || !searchQuery) return [];
+    return findMatchIndices(activeFile.content, searchQuery, caseSensitive);
+  }, [activeFile, findOpen, searchQuery, caseSensitive]);
+
+  const safeMatchIdx =
+    matchIndices.length > 0 ? activeMatchIdx % matchIndices.length : 0;
+
+  const highlightedHtml = useMemo(() => {
+    if (!activeFile) return "";
+    return highlightCodeToHtml(
+      activeFile.content,
+      activeLanguage,
+      findOpen ? searchQuery : "",
+      caseSensitive,
+      safeMatchIdx,
     );
+  }, [activeFile, activeLanguage, findOpen, searchQuery, caseSensitive, safeMatchIdx]);
+
+  const jumpToMatch = (idx: number) => {
+    if (matchIndices.length === 0 || !textareaRef.current || !activeFile) return;
+    const wrapped = (idx + matchIndices.length) % matchIndices.length;
+    setActiveMatchIdx(wrapped);
+    const start = matchIndices[wrapped];
+    const end = start + searchQuery.length;
+    const el = textareaRef.current;
+    el.focus();
+    el.setSelectionRange(start, end);
+    const lineNum = activeFile.content.slice(0, start).split("\n").length - 1;
+    el.scrollTop = Math.max(0, lineNum * 19.375 - el.clientHeight / 3);
+  };
+
+  const handleReplaceOne = () => {
+    if (!activeFile || matchIndices.length === 0 || !searchQuery) return;
+    const start = matchIndices[safeMatchIdx];
+    const end = start + searchQuery.length;
+    const next =
+      activeFile.content.slice(0, start) +
+      replaceQuery +
+      activeFile.content.slice(end);
+    updateActiveContent(next);
+  };
+
+  const handleReplaceAll = () => {
+    if (!activeFile || matchIndices.length === 0 || !searchQuery) return;
+    let next = "";
+    let cursor = 0;
+    for (const start of matchIndices) {
+      next += activeFile.content.slice(cursor, start) + replaceQuery;
+      cursor = start + searchQuery.length;
+    }
+    next += activeFile.content.slice(cursor);
+    updateActiveContent(next);
+    setActiveMatchIdx(0);
   };
 
   const envLabel = envSummary
@@ -720,6 +859,24 @@ export function App() {
                   )}
                 </div>
                 <div className="editor-toolbar-actions">
+                  <span className="meta-pill">{languageLabel(activeLanguage)}</span>
+                  <span className="meta-pill">
+                    {formatEncodingLabel(activeFile.encoding)}
+                  </span>
+                  <span className="meta-pill">
+                    {formatLineEndingLabel(activeFile.lineEnding)}
+                  </span>
+                  <button
+                    type="button"
+                    className={`mini-btn ${findOpen ? "active" : ""}`}
+                    onClick={() => {
+                      setFindOpen((v) => !v);
+                      if (findOpen) setReplaceOpen(false);
+                    }}
+                    title="Find & Replace (Ctrl+F / Ctrl+H)"
+                  >
+                    Find
+                  </button>
                   <button
                     type="button"
                     className="mini-btn"
@@ -742,6 +899,129 @@ export function App() {
                     Save As
                   </button>
                 </div>
+              </div>
+            )}
+
+            {activeFile && activeFile.warnings.length > 0 && (
+              <div className="notice-bar">
+                <span>{activeFile.warnings.join(" ")}</span>
+                <button
+                  type="button"
+                  className="notice-dismiss"
+                  onClick={() =>
+                    setOpenTabs((prev) =>
+                      prev.map((t) =>
+                        t.id === activeFile.id ? { ...t, warnings: [] } : t,
+                      ),
+                    )
+                  }
+                  aria-label="Dismiss file warnings"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
+            {activeFile && findOpen && (
+              <div className="find-bar">
+                <div className="find-row">
+                  <input
+                    type="text"
+                    className="explorer-path-input find-input"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setActiveMatchIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        jumpToMatch(e.shiftKey ? safeMatchIdx - 1 : safeMatchIdx + 1);
+                      }
+                    }}
+                    placeholder="Find in file..."
+                    autoFocus
+                  />
+                  <span className="find-count">
+                    {searchQuery
+                      ? matchIndices.length > 0
+                        ? `${safeMatchIdx + 1} / ${matchIndices.length}`
+                        : "0 matches"
+                      : "—"}
+                  </span>
+                  <button
+                    type="button"
+                    className={`mini-btn ${caseSensitive ? "active" : ""}`}
+                    onClick={() => setCaseSensitive((v) => !v)}
+                    title="Match case"
+                  >
+                    Aa
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={matchIndices.length === 0}
+                    onClick={() => jumpToMatch(safeMatchIdx - 1)}
+                    title="Previous match"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={matchIndices.length === 0}
+                    onClick={() => jumpToMatch(safeMatchIdx + 1)}
+                    title="Next match"
+                  >
+                    Next
+                  </button>
+                  <button
+                    type="button"
+                    className={`mini-btn ${replaceOpen ? "active" : ""}`}
+                    onClick={() => setReplaceOpen((v) => !v)}
+                    title="Toggle Replace"
+                  >
+                    Replace
+                  </button>
+                  <button
+                    type="button"
+                    className="tab-close"
+                    onClick={() => {
+                      setFindOpen(false);
+                      setReplaceOpen(false);
+                    }}
+                    aria-label="Close find bar"
+                  >
+                    ×
+                  </button>
+                </div>
+                {replaceOpen && (
+                  <div className="find-row">
+                    <input
+                      type="text"
+                      className="explorer-path-input find-input"
+                      value={replaceQuery}
+                      onChange={(e) => setReplaceQuery(e.target.value)}
+                      placeholder="Replace with..."
+                    />
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      disabled={matchIndices.length === 0}
+                      onClick={handleReplaceOne}
+                    >
+                      Replace
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      disabled={matchIndices.length === 0}
+                      onClick={handleReplaceAll}
+                    >
+                      Replace All
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -860,36 +1140,49 @@ export function App() {
                     </div>
                   ))}
                 </div>
-                <textarea
-                  className="editor-textarea"
-                  value={activeFile.content}
-                  spellCheck={false}
-                  wrap="off"
-                  aria-label={`Editor for ${activeFile.name}`}
-                  onScroll={(e) => {
-                    if (gutterRef.current) {
-                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-                    }
-                  }}
-                  onChange={(e) => updateActiveContent(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Tab") {
-                      e.preventDefault();
-                      const el = e.currentTarget;
-                      const start = el.selectionStart;
-                      const end = el.selectionEnd;
-                      const updated =
-                        activeFile.content.slice(0, start) +
-                        "  " +
-                        activeFile.content.slice(end);
-                      updateActiveContent(updated);
-                      requestAnimationFrame(() => {
-                        el.selectionStart = start + 2;
-                        el.selectionEnd = start + 2;
-                      });
-                    }
-                  }}
-                />
+                <div className="editor-stack">
+                  <pre
+                    ref={highlightRef}
+                    className="editor-highlight"
+                    aria-hidden="true"
+                    dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+                  />
+                  <textarea
+                    ref={textareaRef}
+                    className="editor-textarea editor-textarea-overlay"
+                    value={activeFile.content}
+                    spellCheck={false}
+                    wrap="off"
+                    aria-label={`Editor for ${activeFile.name}`}
+                    onScroll={(e) => {
+                      if (gutterRef.current) {
+                        gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                      }
+                      if (highlightRef.current) {
+                        highlightRef.current.scrollTop = e.currentTarget.scrollTop;
+                        highlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                      }
+                    }}
+                    onChange={(e) => updateActiveContent(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Tab") {
+                        e.preventDefault();
+                        const el = e.currentTarget;
+                        const start = el.selectionStart;
+                        const end = el.selectionEnd;
+                        const updated =
+                          activeFile.content.slice(0, start) +
+                          "  " +
+                          activeFile.content.slice(end);
+                        updateActiveContent(updated);
+                        requestAnimationFrame(() => {
+                          el.selectionStart = start + 2;
+                          el.selectionEnd = start + 2;
+                        });
+                      }
+                    }}
+                  />
+                </div>
               </div>
             ) : (
               <div className="editor-empty">
@@ -937,7 +1230,7 @@ export function App() {
       <footer className="statusbar">
         <span>
           {activeFile
-            ? `${activeFile.path ?? activeFile.name} • ${formatBytes(activeFile.size)} • ${activeFile.permissions}${activeDirty ? " • Modified" : ""}`
+            ? `${activeFile.path ?? activeFile.name} • ${formatBytes(activeFile.size)} • ${activeFile.permissions} • ${formatEncodingLabel(activeFile.encoding)} • ${formatLineEndingLabel(activeFile.lineEnding)}${activeDirty ? " • Modified" : ""}`
             : currentDir
               ? `Browsing ${currentDir}`
               : "File explorer & editor"}
