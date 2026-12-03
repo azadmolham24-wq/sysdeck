@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "NixOS distribution integration and Nix config validator stub for SysDeck"
+description = "NixOS detection, configuration discovery, validators, and non-activating builds for SysDeck"
 
 [dependencies]
 app-core = { path = "../app-core" }

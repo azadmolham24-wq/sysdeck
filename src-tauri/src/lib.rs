@@ -6,7 +6,9 @@ use std::sync::Arc;
 use app_core::{AppPaths, BasicTextValidator, IntegrationRegistry};
 use tauri::Manager;
 use desktop_hyprland::{HyprlandConfigValidator, HyprlandDesktop};
-use distro_nixos::{NixConfigValidator, NixosDistro};
+use distro_nixos::{
+    NixConfigValidator, NixFlakeCheckValidator, NixosDistro,
+};
 
 /// Shared Tauri application state holding the integration registry and XDG paths.
 pub struct AppState {
@@ -17,9 +19,10 @@ pub struct AppState {
 /// Builds the default [`IntegrationRegistry`] wired with V1 NixOS + Hyprland integrations.
 pub fn build_registry() -> IntegrationRegistry {
     let mut registry = IntegrationRegistry::new();
-    registry.register_distro(Arc::new(NixosDistro));
+    registry.register_distro(Arc::new(NixosDistro::new()));
     registry.register_desktop(Arc::new(HyprlandDesktop));
-    registry.register_validator(Arc::new(NixConfigValidator));
+    registry.register_validator(Arc::new(NixConfigValidator::new()));
+    registry.register_validator(Arc::new(NixFlakeCheckValidator::new()));
     registry.register_validator(Arc::new(HyprlandConfigValidator));
     registry.register_validator(Arc::new(BasicTextValidator));
     registry
@@ -79,8 +82,8 @@ mod tests {
         let registry = build_registry();
         assert_eq!(registry.distros().len(), 1);
         assert_eq!(registry.desktops().len(), 1);
-        assert_eq!(registry.validators().len(), 3);
-        assert_eq!(registry.validators_for(Path::new("flake.nix")).len(), 2);
+        assert_eq!(registry.validators().len(), 4);
+        assert_eq!(registry.validators_for(Path::new("flake.nix")).len(), 3);
         assert_eq!(
             registry.validators_for(Path::new("hyprland.conf")).len(),
             2
