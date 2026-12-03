@@ -386,8 +386,32 @@ fn detect_line_ending(text: &str) -> (LineEnding, Option<String>) {
     }
 }
 
-fn normalize_line_endings_to_lf(text: &str) -> String {
+pub(crate) fn normalize_line_endings_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Decodes in-memory file bytes for a read-only diff preview.
+///
+/// Uses the same encoding detection as the editor so both sides of a diff are
+/// compared as text, and normalizes line endings to LF. Nothing on disk is read
+/// or written beyond the bytes the caller already supplied.
+pub fn decode_for_diff_preview(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(String, TextEncoding, Vec<String>), AppError> {
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if size > MAX_READ_FILE_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "file exceeds {MAX_READ_FILE_BYTES} byte preview limit ({size} bytes)"
+        )));
+    }
+
+    let (decoded, encoding, mut warnings) = decode_bytes_for_editor(path, bytes)?;
+    let (_, line_ending_warning) = detect_line_ending(&decoded);
+    if let Some(warning) = line_ending_warning {
+        warnings.push(warning);
+    }
+    Ok((normalize_line_endings_to_lf(&decoded), encoding, warnings))
 }
 
 /// Reads a text file for the editor without modifying anything on disk, detecting encoding and line endings.

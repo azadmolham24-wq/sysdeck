@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use app_core::{
-    list_directory as core_list_directory, read_file_for_editor, save_file as core_save_file,
-    AppError, AppPaths, AppSettings, BackupSnapshot, BackupStore, DesktopInfo, DirectoryListing,
-    DistroInfo, FileContent, LineEnding, RestoreResult, SaveFileResult, SettingsLoadResult,
-    TextEncoding,
+    decode_for_diff_preview, list_directory as core_list_directory, read_file_for_editor,
+    save_file as core_save_file, AppError, AppPaths, AppSettings, BackupSnapshot, BackupStore,
+    DesktopInfo, DiffPreview, DiffSide, DirectoryListing, DistroInfo, FileContent, LineEnding,
+    RestoreResult, SaveFileResult, SettingsLoadResult, TextEncoding,
 };
 use serde::Serialize;
 use tauri::State;
@@ -177,4 +177,69 @@ pub fn restore_backup(
     id: String,
 ) -> Result<RestoreResult, AppError> {
     BackupStore::new(&state.paths.backups_dir).restore_backup(&id)
+}
+
+/// Previews how an editor buffer differs from the file's saved contents.
+///
+/// Read-only: nothing is written, applied, or reverted.
+#[tauri::command]
+pub fn diff_editor_buffer(path: String, content: String) -> Result<DiffPreview, AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("path must not be empty".to_string()));
+    }
+    let target = Path::new(trimmed);
+
+    let base = match read_file_for_editor(target) {
+        Ok(loaded) => DiffSide::new("Saved file on disk", loaded.content, loaded.warnings),
+        Err(AppError::NotFound(_)) => DiffSide::new(
+            "Not saved yet (empty)",
+            "",
+            vec!["This buffer has not been saved yet; the saved side is empty.".to_string()],
+        ),
+        Err(err) => return Err(err),
+    };
+
+    Ok(DiffPreview::new(
+        target.to_path_buf(),
+        base,
+        DiffSide::new("Unsaved editor buffer", content, Vec::new()),
+    ))
+}
+
+/// Previews a backup snapshot against `content` (an unsaved buffer) or, when omitted,
+/// against the file currently saved on disk.
+///
+/// Read-only: nothing is written, applied, or reverted.
+#[tauri::command]
+pub fn diff_with_backup(
+    state: State<'_, AppState>,
+    snapshot_id: String,
+    content: Option<String>,
+) -> Result<DiffPreview, AppError> {
+    let store = BackupStore::new(&state.paths.backups_dir);
+    let (snapshot, bytes) = store.read_snapshot_bytes(&snapshot_id)?;
+    let (backup_text, _encoding, base_warnings) =
+        decode_for_diff_preview(&snapshot.original_path, &bytes)?;
+
+    let base = DiffSide::new(
+        format!("Backup from {}", snapshot.created_at),
+        backup_text,
+        base_warnings,
+    );
+
+    let compare = match content {
+        Some(buffer) => DiffSide::new("Unsaved editor buffer", buffer, Vec::new()),
+        None => match read_file_for_editor(&snapshot.original_path) {
+            Ok(loaded) => DiffSide::new("Saved file on disk", loaded.content, loaded.warnings),
+            Err(AppError::NotFound(_)) => DiffSide::new(
+                "File missing on disk",
+                "",
+                vec!["The file no longer exists on disk.".to_string()],
+            ),
+            Err(err) => return Err(err),
+        },
+    };
+
+    Ok(DiffPreview::new(snapshot.original_path.clone(), base, compare))
 }

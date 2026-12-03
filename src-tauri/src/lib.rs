@@ -47,6 +47,8 @@ pub fn run() {
             commands::save_file_content,
             commands::list_backups,
             commands::restore_backup,
+            commands::diff_editor_buffer,
+            commands::diff_with_backup,
             commands::create_terminal_session,
             commands::write_terminal,
             commands::resize_terminal,

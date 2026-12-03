@@ -260,6 +260,27 @@ impl BackupStore {
         Ok(snapshot)
     }
 
+    /// Reads snapshot `id` for a read-only preview, verifying the stored copy
+    /// against its recorded SHA-256 and size first.
+    ///
+    /// Never writes or modifies anything.
+    pub fn read_snapshot_bytes(&self, id: &str) -> Result<(BackupSnapshot, Vec<u8>), AppError> {
+        validate_backup_id(id)?;
+        let snapshot = self.read_snapshot(id)?;
+
+        let content_path = self.content_path(id);
+        let bytes = fs::read(&content_path).map_err(|err| map_io_err(&content_path, err))?;
+        let actual_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let actual_sha256 = sha256_hex(&bytes);
+        if actual_size != snapshot.size_bytes || actual_sha256 != snapshot.sha256 {
+            return Err(AppError::BackupFailed(format!(
+                "backup {} is corrupt (hash or size mismatch); refusing to preview it",
+                content_path.display()
+            )));
+        }
+        Ok((snapshot, bytes))
+    }
+
     /// Lists all readable snapshots, newest first. Missing backups directory means
     /// no backups; unreadable or corrupt entries are skipped rather than failing
     /// the whole listing.
@@ -801,6 +822,32 @@ mod tests {
                 "id {id:?} got {err:?}"
             );
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_snapshot_bytes_for_preview_and_refuses_tampering() {
+        let root = temp_dir("read-bytes");
+        let source = root.join("hypridle.conf");
+        fs::write(&source, b"timeout = 300\n").unwrap();
+        let store = BackupStore::new(root.join("backups"));
+        let snapshot = store.create_backup(&source, None).expect("backup");
+
+        let (read, bytes) = store.read_snapshot_bytes(&snapshot.id).expect("read");
+        assert_eq!(read, snapshot);
+        assert_eq!(bytes, b"timeout = 300\n");
+
+        fs::write(store.content_path(&snapshot.id), b"timeout = 999\n").unwrap();
+        let err = store
+            .read_snapshot_bytes(&snapshot.id)
+            .expect_err("tampered snapshot must be refused");
+        assert!(matches!(err, AppError::BackupFailed(_)), "got {err:?}");
+
+        let err = store
+            .read_snapshot_bytes("../escape")
+            .expect_err("unsafe id must be refused");
+        assert!(matches!(err, AppError::InvalidInput(_)), "got {err:?}");
 
         let _ = fs::remove_dir_all(&root);
     }

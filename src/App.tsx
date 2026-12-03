@@ -9,9 +9,16 @@ import {
 } from "./highlight";
 import { TerminalPanel } from "./TerminalPanel";
 import { BackupPanel } from "./BackupPanel";
+import { ChangesPanel } from "./ChangesPanel";
 import "./App.css";
 
-type NavSection = "explorer" | "nixos" | "hyprland" | "backups" | "settings";
+type NavSection =
+  | "explorer"
+  | "changes"
+  | "nixos"
+  | "hyprland"
+  | "backups"
+  | "settings";
 type EntryKind = "directory" | "file" | "symlink" | "brokenSymlink" | "other";
 type TextEncoding = "utf8" | "utf8Bom" | "utf16Le" | "utf16Be" | "latin1";
 type LineEnding = "lf" | "crlf" | "cr" | "mixed";
@@ -94,6 +101,7 @@ interface SettingsLoadResult {
 
 const NAV_ITEMS: { id: NavSection; label: string; short: string }[] = [
   { id: "explorer", label: "File Explorer", short: "FS" },
+  { id: "changes", label: "Unsaved Changes", short: "CHG" },
   { id: "nixos", label: "NixOS", short: "NIX" },
   { id: "hyprland", label: "Hyprland", short: "HYP" },
   { id: "backups", label: "Backups", short: "BKP" },
@@ -847,7 +855,20 @@ export function App() {
           {activeNav === "backups" ? (
             <BackupPanel
               activePath={activeFile?.path ?? null}
+              activeDirty={activeFile ? isTabDirty(activeFile) : false}
+              activeContent={activeFile?.content ?? null}
               onRestored={handleRestored}
+              onClose={() => setActiveNav("explorer")}
+            />
+          ) : activeNav === "changes" ? (
+            <ChangesPanel
+              openTabs={openTabs}
+              activeTabId={activeTabId}
+              inTauri={inTauri}
+              onSelectTab={(tabId) => {
+                setActiveTabId(tabId);
+                setActiveNav("explorer");
+              }}
               onClose={() => setActiveNav("explorer")}
             />
           ) : (

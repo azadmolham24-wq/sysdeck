@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { DiffPreview, DiffView } from "./DiffView";
 
 interface BackupSnapshot {
   id: string;
@@ -24,6 +25,10 @@ interface AppPaths {
 
 interface BackupPanelProps {
   activePath: string | null;
+  /** Whether the active editor tab has unsaved changes. */
+  activeDirty: boolean;
+  /** Current editor buffer for the active tab, used to preview unsaved changes. */
+  activeContent: string | null;
   onRestored: (path: string) => void;
   onClose: () => void;
 }
@@ -59,7 +64,13 @@ function parseIpcError(err: unknown): string {
   return String(err);
 }
 
-export function BackupPanel({ activePath, onRestored, onClose }: BackupPanelProps) {
+export function BackupPanel({
+  activePath,
+  activeDirty,
+  activeContent,
+  onRestored,
+  onClose,
+}: BackupPanelProps) {
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [backupsDir, setBackupsDir] = useState("");
   const [loading, setLoading] = useState(true);
@@ -67,6 +78,9 @@ export function BackupPanel({ activePath, onRestored, onClose }: BackupPanelProp
   const [status, setStatus] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<DiffPreview | null>(null);
+  const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
 
   const loadBackups = useCallback(async () => {
     setLoading(true);
@@ -89,6 +103,35 @@ export function BackupPanel({ activePath, onRestored, onClose }: BackupPanelProp
     void loadBackups();
   }, [loadBackups]);
 
+  const handlePreview = useCallback(
+    async (snapshot: BackupSnapshot) => {
+      if (previewId === snapshot.id) {
+        setPreviewId(null);
+        setPreview(null);
+        return;
+      }
+      setPreviewLoadingId(snapshot.id);
+      setError(null);
+      try {
+        const buffer =
+          activeDirty && activePath === snapshot.originalPath
+            ? activeContent
+            : null;
+        const result = await invoke<DiffPreview>("diff_with_backup", {
+          snapshotId: snapshot.id,
+          content: buffer,
+        });
+        setPreview(result);
+        setPreviewId(snapshot.id);
+      } catch (err) {
+        setError(`Preview failed: ${parseIpcError(err)}`);
+      } finally {
+        setPreviewLoadingId(null);
+      }
+    },
+    [previewId, activeDirty, activePath, activeContent],
+  );
+
   const handleRestore = useCallback(
     async (snapshot: BackupSnapshot) => {
       setRestoringId(snapshot.id);
@@ -106,6 +149,8 @@ export function BackupPanel({ activePath, onRestored, onClose }: BackupPanelProp
           : " Recorded permissions could not be applied.";
         setStatus(`Restored ${result.path}.${safety}${permissionNote}`);
         setConfirmId(null);
+        setPreviewId(null);
+        setPreview(null);
         await loadBackups();
         onRestored(result.path);
       } catch (err) {
@@ -232,6 +277,19 @@ export function BackupPanel({ activePath, onRestored, onClose }: BackupPanelProp
                     <button
                       type="button"
                       className="mini-btn"
+                      disabled={previewLoadingId !== null}
+                      onClick={() => void handlePreview(snapshot)}
+                      title="Preview this snapshot against the current contents"
+                    >
+                      {previewLoadingId === snapshot.id
+                        ? "Comparing..."
+                        : previewId === snapshot.id
+                          ? "Hide preview"
+                          : "Preview"}
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
                       disabled={restoringId !== null}
                       onClick={() => {
                         setStatus(null);
@@ -242,6 +300,9 @@ export function BackupPanel({ activePath, onRestored, onClose }: BackupPanelProp
                       Restore
                     </button>
                   </div>
+                )}
+                {previewId === snapshot.id && preview && (
+                  <DiffView preview={preview} />
                 )}
               </article>
             );
