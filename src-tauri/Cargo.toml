@@ -1,0 +1,23 @@
+[package]
+name = "sysdeck"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Tauri v2 composition root for SysDeck"
+
+[lib]
+name = "sysdeck_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+app-core = { path = "../crates/app-core" }
+distro-nixos = { path = "../crates/distro-nixos" }
+desktop-hyprland = { path = "../crates/desktop-hyprland" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tokio.workspace = true
