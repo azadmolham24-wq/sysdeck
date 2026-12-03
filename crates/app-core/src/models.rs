@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Structured error serialized as `{ code, message }` across IPC boundaries.
@@ -14,6 +14,8 @@ pub enum AppError {
     PermissionDenied(String),
     #[error("unsupported operation: {0}")]
     Unsupported(String),
+    #[error("backup failed: {0}")]
+    BackupFailed(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("integration error: {0}")]
@@ -28,6 +30,7 @@ impl AppError {
             Self::NotFound(_) => "NOT_FOUND",
             Self::PermissionDenied(_) => "PERMISSION_DENIED",
             Self::Unsupported(_) => "UNSUPPORTED",
+            Self::BackupFailed(_) => "BACKUP_FAILED",
             Self::Io(_) => "IO_ERROR",
             Self::Integration(_) => "INTEGRATION_ERROR",
         }
@@ -158,7 +161,10 @@ pub struct ValidationReport {
 }
 
 /// Metadata for a local configuration backup snapshot.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+///
+/// A snapshot is stored as `<id>.bak` (exact file bytes) plus `<id>.json`
+/// (this metadata) inside the application backups directory.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupSnapshot {
     pub id: String,
@@ -166,6 +172,9 @@ pub struct BackupSnapshot {
     pub original_path: PathBuf,
     pub sha256: String,
     pub label: Option<String>,
+    pub size_bytes: u64,
+    /// Unix permission bits (`mode & 0o7777`) recorded at backup time, when available.
+    pub permissions: Option<u32>,
 }
 
 #[cfg(test)]

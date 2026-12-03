@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod editor;
 pub mod fs;
 pub mod models;
@@ -5,6 +6,7 @@ pub mod registry;
 pub mod storage;
 pub mod traits;
 
+pub use backup::{BackupStore, RestoreResult, BACKUP_CONTENT_EXT, BACKUP_META_EXT};
 pub use editor::{save_file, SaveFileResult};
 pub use fs::{
     list_directory, read_file_for_editor, DirectoryListing, EntryKind, FileContent, FileEntry,

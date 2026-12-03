@@ -5,8 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::backup::BackupStore;
 use crate::fs::{format_permissions, modified_secs, LineEnding, TextEncoding};
-use crate::models::AppError;
+use crate::models::{AppError, BackupSnapshot};
 
 /// Metadata returned after a successful editor save or save-as operation.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub struct SaveFileResult {
     pub preserved_permissions: bool,
     pub encoding: TextEncoding,
     pub line_ending: LineEnding,
+    /// Verified pre-save snapshot of the previous file contents (absent for new files).
+    pub backup: Option<BackupSnapshot>,
 }
 
 fn apply_line_ending(content: &str, line_ending: LineEnding) -> String {
@@ -119,6 +122,10 @@ fn resolve_save_target(path: &Path) -> Result<(PathBuf, PathBuf), AppError> {
 
 /// Atomically writes text to `path`, preserving existing file permissions, encoding, and line endings where practical.
 ///
+/// When overwriting an existing file, a verified snapshot is created in `backup_store`
+/// **before** anything touches the target. If that backup fails, the save is aborted and
+/// the original file is left untouched. New files have nothing to back up.
+///
 /// Never elevates privileges. Permission failures return [`AppError::PermissionDenied`] and leave
 /// any existing file untouched.
 pub fn save_file(
@@ -126,6 +133,7 @@ pub fn save_file(
     content: &str,
     encoding: TextEncoding,
     line_ending: LineEnding,
+    backup_store: &BackupStore,
 ) -> Result<SaveFileResult, AppError> {
     let text_with_line_endings = apply_line_ending(content, line_ending);
     let encoded_bytes = encode_for_save(&text_with_line_endings, encoding)?;
@@ -150,6 +158,12 @@ pub fn save_file(
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(map_io_err(&target_path, err)),
+    };
+
+    // Required safety step: snapshot the current bytes and abort if verification fails.
+    let backup = match &existing_permissions {
+        Some(_) => Some(backup_store.create_backup(&target_path, Some("pre-save backup"))?),
+        None => None,
     };
 
     let nanos = SystemTime::now()
@@ -201,6 +215,7 @@ pub fn save_file(
         preserved_permissions,
         encoding,
         line_ending,
+        backup,
     })
 }
 
@@ -218,18 +233,25 @@ mod tests {
         dir
     }
 
+    fn temp_store(root: &Path) -> BackupStore {
+        BackupStore::new(root.join("backups"))
+    }
+
     #[test]
     fn saves_new_file_and_returns_metadata() {
         let root = temp_dir("save-new");
         let file_path = root.join("hello.conf");
+        let store = temp_store(&root);
 
         let res = save_file(
             &file_path,
             "bind = SUPER, Q, killactive\n",
             TextEncoding::Utf8,
             LineEnding::Lf,
+            &store,
         )
         .expect("saving new file should succeed");
+        assert!(res.backup.is_none(), "a new file has nothing to back up");
         assert_eq!(res.path, file_path);
         assert_eq!(res.name, "hello.conf");
         assert!(!res.preserved_permissions);
@@ -250,15 +272,23 @@ mod tests {
         let file_path = root.join("script.sh");
         fs::write(&file_path, "#!/bin/sh\necho old\n").unwrap();
         fs::set_permissions(&file_path, fs::Permissions::from_mode(0o750)).unwrap();
+        let store = temp_store(&root);
 
         let res = save_file(
             &file_path,
             "#!/bin/sh\necho new\n",
             TextEncoding::Utf8,
             LineEnding::Lf,
+            &store,
         )
         .expect("saving writable file should succeed");
         assert!(res.preserved_permissions);
+        let backup_id = res.backup.expect("backup").id;
+        assert_eq!(
+            fs::read(store.dir().join(format!("{backup_id}.bak"))).unwrap(),
+            b"#!/bin/sh\necho old\n",
+            "backup must hold the pre-save contents"
+        );
 
         let mode = fs::metadata(&file_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o750);
@@ -279,12 +309,14 @@ mod tests {
         let file_path = root.join("locked.nix");
         fs::write(&file_path, "{ original = true; }\n").unwrap();
         fs::set_permissions(&file_path, fs::Permissions::from_mode(0o444)).unwrap();
+        let store = temp_store(&root);
 
         let err = save_file(
             &file_path,
             "{ modified = true; }\n",
             TextEncoding::Utf8,
             LineEnding::Lf,
+            &store,
         )
         .expect_err("saving readonly file must fail");
         assert!(
@@ -308,6 +340,8 @@ mod tests {
         let root = temp_dir("locked-dir");
         let file_path = root.join("config.txt");
         fs::write(&file_path, "initial\n").unwrap();
+        let store = temp_store(&root);
+        fs::create_dir_all(store.dir()).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
 
         let err = save_file(
@@ -315,6 +349,7 @@ mod tests {
             "updated\n",
             TextEncoding::Utf8,
             LineEnding::Lf,
+            &store,
         )
         .expect_err("saving inside chmod 555 dir must fail");
         let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o755));
@@ -324,8 +359,16 @@ mod tests {
             "expected PermissionDenied, got {err:?}"
         );
         assert_eq!(fs::read_to_string(&file_path).unwrap(), "initial\n");
-        let entries: Vec<_> = fs::read_dir(&root).unwrap().collect();
-        assert_eq!(entries.len(), 1, "no leftover temp files should remain");
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".sysdeck-edit.tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no leftover temp files should remain: {leftovers:?}"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -333,8 +376,15 @@ mod tests {
     #[test]
     fn rejects_directory_target() {
         let root = temp_dir("dir-target");
-        let err = save_file(&root, "content", TextEncoding::Utf8, LineEnding::Lf)
-            .expect_err("saving to directory must fail");
+        let store = temp_store(&root);
+        let err = save_file(
+            &root,
+            "content",
+            TextEncoding::Utf8,
+            LineEnding::Lf,
+            &store,
+        )
+        .expect_err("saving to directory must fail");
         assert!(matches!(err, AppError::InvalidInput(_)));
         let _ = fs::remove_dir_all(&root);
     }
@@ -349,9 +399,21 @@ mod tests {
         let link_path = root.join("link.conf");
         fs::write(&real_path, "old\n").unwrap();
         symlink(&real_path, &link_path).unwrap();
+        let store = temp_store(&root);
 
-        let res = save_file(&link_path, "new\n", TextEncoding::Utf8, LineEnding::Lf)
-            .expect("saving through symlink should work");
+        let res = save_file(
+            &link_path,
+            "new\n",
+            TextEncoding::Utf8,
+            LineEnding::Lf,
+            &store,
+        )
+        .expect("saving through symlink should work");
+        let backup_id = res.backup.expect("backup").id;
+        assert_eq!(
+            fs::read(store.dir().join(format!("{backup_id}.bak"))).unwrap(),
+            b"old\n"
+        );
         assert_eq!(res.path, link_path);
         assert!(fs::symlink_metadata(&link_path)
             .unwrap()
@@ -363,20 +425,66 @@ mod tests {
     }
 
     #[test]
+    fn aborts_save_without_touching_file_when_backup_fails() {
+        let root = temp_dir("backup-fail");
+        let file_path = root.join("config.conf");
+        fs::write(&file_path, "original\n").unwrap();
+
+        // A regular file where the backups directory should be makes backup creation fail.
+        let store_dir = root.join("backups");
+        fs::write(&store_dir, b"not a directory").unwrap();
+        let store = BackupStore::new(&store_dir);
+
+        let err = save_file(
+            &file_path,
+            "changed\n",
+            TextEncoding::Utf8,
+            LineEnding::Lf,
+            &store,
+        )
+        .expect_err("save must abort when the backup fails");
+        assert!(
+            matches!(err, AppError::Io(_) | AppError::BackupFailed(_)),
+            "got {err:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&file_path).unwrap(),
+            "original\n",
+            "original contents must survive a failed backup"
+        );
+        assert!(!store_dir.is_dir());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn preserves_crlf_and_bom_encodings_on_save() {
         let root = temp_dir("encoding-le");
 
+        let store = temp_store(&root);
         let crlf_path = root.join("win.conf");
-        save_file(&crlf_path, "a\nb\n", TextEncoding::Utf8Bom, LineEnding::CrLf)
-            .expect("save UTF-8 BOM CRLF");
+        save_file(
+            &crlf_path,
+            "a\nb\n",
+            TextEncoding::Utf8Bom,
+            LineEnding::CrLf,
+            &store,
+        )
+        .expect("save UTF-8 BOM CRLF");
         assert_eq!(
             fs::read(&crlf_path).unwrap(),
             b"\xEF\xBB\xBFa\r\nb\r\n"
         );
 
         let utf16le_path = root.join("u16le.txt");
-        save_file(&utf16le_path, "hi\n", TextEncoding::Utf16Le, LineEnding::CrLf)
-            .expect("save UTF-16 LE");
+        save_file(
+            &utf16le_path,
+            "hi\n",
+            TextEncoding::Utf16Le,
+            LineEnding::CrLf,
+            &store,
+        )
+        .expect("save UTF-16 LE");
         assert_eq!(
             fs::read(&utf16le_path).unwrap(),
             vec![0xFF, 0xFE, b'h', 0, b'i', 0, b'\r', 0, b'\n', 0]
@@ -390,9 +498,16 @@ mod tests {
         let root = temp_dir("latin1-loss");
         let file_path = root.join("legacy.txt");
         fs::write(&file_path, b"caf\xe9\n").unwrap();
+        let store = temp_store(&root);
 
-        let err = save_file(&file_path, "café 🚀\n", TextEncoding::Latin1, LineEnding::Lf)
-            .expect_err("non-latin1 char must fail rather than corrupt");
+        let err = save_file(
+            &file_path,
+            "café 🚀\n",
+            TextEncoding::Latin1,
+            LineEnding::Lf,
+            &store,
+        )
+        .expect_err("non-latin1 char must fail rather than corrupt");
         assert!(matches!(err, AppError::InvalidInput(_)));
         assert_eq!(fs::read(&file_path).unwrap(), b"caf\xe9\n");
 

@@ -45,6 +45,8 @@ pub fn run() {
             commands::list_directory,
             commands::read_file_content,
             commands::save_file_content,
+            commands::list_backups,
+            commands::restore_backup,
             commands::create_terminal_session,
             commands::write_terminal,
             commands::resize_terminal,

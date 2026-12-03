@@ -8,6 +8,7 @@ import {
   languageLabel,
 } from "./highlight";
 import { TerminalPanel } from "./TerminalPanel";
+import { BackupPanel } from "./BackupPanel";
 import "./App.css";
 
 type NavSection = "explorer" | "nixos" | "hyprland" | "backups" | "settings";
@@ -561,6 +562,42 @@ export function App() {
     updateActiveContent(next);
   };
 
+  const handleRestored = useCallback(
+    (restoredPath: string) => {
+      const tab = openTabs.find((t) => t.path === restoredPath);
+      if (!tab) return;
+      if (isTabDirty(tab)) {
+        setNotice(
+          `Restored ${restoredPath} on disk. The open tab has unsaved edits and was not reloaded.`,
+        );
+        return;
+      }
+      invoke<FileContentResponse>("read_file_content", { path: restoredPath })
+        .then((loaded) => {
+          setOpenTabs((prev) =>
+            prev.map((t) =>
+              t.path === restoredPath
+                ? {
+                    ...t,
+                    content: loaded.content,
+                    savedContent: loaded.content,
+                    size: loaded.size,
+                    modifiedUnixSecs: loaded.modifiedUnixSecs,
+                    permissions: loaded.permissions,
+                    encoding: loaded.encoding,
+                    lineEnding: loaded.lineEnding,
+                    warnings: loaded.warnings,
+                  }
+                : t,
+            ),
+          );
+          setNotice(`Restored ${restoredPath} from backup.`);
+        })
+        .catch((err) => setErrorBanner(parseIpcError(err).message));
+    },
+    [openTabs],
+  );
+
   const handleReplaceAll = () => {
     if (!activeFile || matchIndices.length === 0 || !searchQuery) return;
     let next = "";
@@ -807,6 +844,13 @@ export function App() {
             }
           }}
         >
+          {activeNav === "backups" ? (
+            <BackupPanel
+              activePath={activeFile?.path ?? null}
+              onRestored={handleRestored}
+              onClose={() => setActiveNav("explorer")}
+            />
+          ) : (
           <section className="editor-area" aria-label="Editor Workspace">
             <div className="tab-bar" role="tablist">
               {openTabs.map((file) => {
@@ -1195,6 +1239,7 @@ export function App() {
               </div>
             )}
           </section>
+          )}
 
           <section
             className={`terminal-panel ${terminalOpen ? "open" : "collapsed"}`}

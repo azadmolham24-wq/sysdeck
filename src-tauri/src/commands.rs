@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 
 use app_core::{
     list_directory as core_list_directory, read_file_for_editor, save_file as core_save_file,
-    AppError, AppPaths, AppSettings, DesktopInfo, DirectoryListing, DistroInfo, FileContent,
-    LineEnding, SaveFileResult, SettingsLoadResult, TextEncoding,
+    AppError, AppPaths, AppSettings, BackupSnapshot, BackupStore, DesktopInfo, DirectoryListing,
+    DistroInfo, FileContent, LineEnding, RestoreResult, SaveFileResult, SettingsLoadResult,
+    TextEncoding,
 };
 use serde::Serialize;
 use tauri::State;
@@ -138,8 +139,11 @@ pub fn close_terminal(
 }
 
 /// Atomically writes text to `path`, preserving permissions, encoding, and line endings where practical.
+///
+/// Overwriting an existing file first creates a verified backup; if that fails the save is aborted.
 #[tauri::command]
 pub fn save_file_content(
+    state: State<'_, AppState>,
     path: String,
     content: String,
     encoding: Option<TextEncoding>,
@@ -149,10 +153,28 @@ pub fn save_file_content(
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput("path must not be empty".to_string()));
     }
+    let store = BackupStore::new(&state.paths.backups_dir);
     core_save_file(
         Path::new(trimmed),
         &content,
         encoding.unwrap_or(TextEncoding::Utf8),
         line_ending.unwrap_or(LineEnding::Lf),
+        &store,
     )
+}
+
+/// Lists local configuration backups, newest first.
+#[tauri::command]
+pub fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupSnapshot>, AppError> {
+    BackupStore::new(&state.paths.backups_dir).list_backups()
+}
+
+/// Restores a backup after safety-backing up the current file. Destructive; call only after
+/// explicit user confirmation in the UI.
+#[tauri::command]
+pub fn restore_backup(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<RestoreResult, AppError> {
+    BackupStore::new(&state.paths.backups_dir).restore_backup(&id)
 }
