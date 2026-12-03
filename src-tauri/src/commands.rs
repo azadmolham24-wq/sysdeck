@@ -1,4 +1,9 @@
-use app_core::{AppError, AppPaths, AppSettings, DesktopInfo, DistroInfo, SettingsLoadResult};
+use std::path::{Path, PathBuf};
+
+use app_core::{
+    list_directory as core_list_directory, read_file_for_editor, AppError, AppPaths, AppSettings,
+    DesktopInfo, DirectoryListing, DistroInfo, FileContent, SettingsLoadResult,
+};
 use serde::Serialize;
 use tauri::State;
 
@@ -57,4 +62,33 @@ pub fn load_settings(state: State<'_, AppState>) -> SettingsLoadResult {
 #[tauri::command]
 pub fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), AppError> {
     state.paths.save_settings(&settings)
+}
+
+/// Returns the default starting directory (`$HOME` or `/`) for the file explorer.
+#[tauri::command]
+pub fn get_initial_browse_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Lists a directory read-only with metadata, symlink status, and huge-dir truncation.
+#[tauri::command]
+pub fn list_directory(path: String, limit: Option<usize>) -> Result<DirectoryListing, AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("path must not be empty".to_string()));
+    }
+    core_list_directory(Path::new(trimmed), limit)
+}
+
+/// Reads a UTF-8 file read-only for display in the editor workspace.
+#[tauri::command]
+pub fn read_file_content(path: String) -> Result<FileContent, AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("path must not be empty".to_string()));
+    }
+    read_file_for_editor(Path::new(trimmed))
 }

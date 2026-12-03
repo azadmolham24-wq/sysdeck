@@ -38,6 +38,9 @@ pub fn run() {
             commands::get_app_paths,
             commands::load_settings,
             commands::save_settings,
+            commands::get_initial_browse_dir,
+            commands::list_directory,
+            commands::read_file_content,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SysDeck Tauri application");

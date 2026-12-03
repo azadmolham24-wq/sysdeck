@@ -1,8 +1,13 @@
+pub mod fs;
 pub mod models;
 pub mod registry;
 pub mod storage;
 pub mod traits;
 
+pub use fs::{
+    list_directory, read_file_for_editor, DirectoryListing, EntryKind, FileContent, FileEntry,
+    DEFAULT_DIR_ENTRY_LIMIT, MAX_READ_FILE_BYTES,
+};
 pub use models::*;
 pub use registry::IntegrationRegistry;
 pub use storage::{
