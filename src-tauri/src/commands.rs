@@ -1,4 +1,4 @@
-use app_core::{AppError, DesktopInfo, DistroInfo};
+use app_core::{AppError, AppPaths, AppSettings, DesktopInfo, DistroInfo, SettingsLoadResult};
 use serde::Serialize;
 use tauri::State;
 
@@ -39,4 +39,22 @@ pub async fn get_environment_summary(
         distros,
         desktops,
     })
+}
+
+/// Returns resolved XDG config, data, state, backups, and logs paths.
+#[tauri::command]
+pub fn get_app_paths(state: State<'_, AppState>) -> AppPaths {
+    state.paths.clone()
+}
+
+/// Loads application settings, falling back to defaults with a user notice on missing/corrupt files.
+#[tauri::command]
+pub fn load_settings(state: State<'_, AppState>) -> SettingsLoadResult {
+    state.paths.load_settings()
+}
+
+/// Atomically persists application settings to `settings.json`.
+#[tauri::command]
+pub fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), AppError> {
+    state.paths.save_settings(&settings)
 }
