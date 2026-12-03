@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 app-core = { path = "../crates/app-core" }
 distro-nixos = { path = "../crates/distro-nixos" }
 desktop-hyprland = { path = "../crates/desktop-hyprland" }
+portable-pty = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

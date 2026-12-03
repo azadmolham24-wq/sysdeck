@@ -8,6 +8,7 @@ use app_core::{
 use serde::Serialize;
 use tauri::State;
 
+use crate::terminal::{TerminalManager, TerminalSessionInfo};
 use crate::AppState;
 
 /// Summary of detected distro, desktop, and registered integrations for the UI shell.
@@ -92,6 +93,48 @@ pub fn read_file_content(path: String) -> Result<FileContent, AppError> {
         return Err(AppError::InvalidInput("path must not be empty".to_string()));
     }
     read_file_for_editor(Path::new(trimmed))
+}
+
+/// Starts an interactive shell session in `cwd` (or `HOME`). Sends no commands by itself.
+#[tauri::command]
+pub fn create_terminal_session(
+    app: tauri::AppHandle,
+    manager: State<'_, TerminalManager>,
+    cwd: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+) -> Result<TerminalSessionInfo, AppError> {
+    manager.create(&app, cwd, cols.unwrap_or(80), rows.unwrap_or(24))
+}
+
+/// Forwards user keystrokes to a live terminal session.
+#[tauri::command]
+pub fn write_terminal(
+    manager: State<'_, TerminalManager>,
+    session_id: String,
+    data: String,
+) -> Result<(), AppError> {
+    manager.write(&session_id, &data)
+}
+
+/// Resizes a live terminal session's PTY.
+#[tauri::command]
+pub fn resize_terminal(
+    manager: State<'_, TerminalManager>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), AppError> {
+    manager.resize(&session_id, cols, rows)
+}
+
+/// Kills and forgets a terminal session.
+#[tauri::command]
+pub fn close_terminal(
+    manager: State<'_, TerminalManager>,
+    session_id: String,
+) -> Result<(), AppError> {
+    manager.close(&session_id)
 }
 
 /// Atomically writes text to `path`, preserving permissions, encoding, and line endings where practical.

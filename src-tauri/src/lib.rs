@@ -1,8 +1,10 @@
 pub mod commands;
+pub mod terminal;
 
 use std::sync::Arc;
 
 use app_core::{AppPaths, IntegrationRegistry};
+use tauri::Manager;
 use desktop_hyprland::{HyprlandConfigValidator, HyprlandDesktop};
 use distro_nixos::{NixConfigValidator, NixosDistro};
 
@@ -31,8 +33,9 @@ pub fn run() {
         paths,
     };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(state)
+        .manage(terminal::TerminalManager::new())
         .invoke_handler(tauri::generate_handler![
             commands::get_environment_summary,
             commands::get_app_paths,
@@ -42,9 +45,22 @@ pub fn run() {
             commands::list_directory,
             commands::read_file_content,
             commands::save_file_content,
+            commands::create_terminal_session,
+            commands::write_terminal,
+            commands::resize_terminal,
+            commands::close_terminal,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SysDeck Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building SysDeck Tauri application");
+
+    app.run(|app_handle, event| {
+        // Never leave shell processes behind when the window closes.
+        if let tauri::RunEvent::Exit = event {
+            if let Some(manager) = app_handle.try_state::<terminal::TerminalManager>() {
+                manager.kill_all();
+            }
+        }
+    });
 }
 
 #[cfg(test)]

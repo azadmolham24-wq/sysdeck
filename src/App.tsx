@@ -7,6 +7,7 @@ import {
   highlightCodeToHtml,
   languageLabel,
 } from "./highlight";
+import { TerminalPanel } from "./TerminalPanel";
 import "./App.css";
 
 type NavSection = "explorer" | "nixos" | "hyprland" | "backups" | "settings";
@@ -1199,30 +1200,11 @@ export function App() {
             className={`terminal-panel ${terminalOpen ? "open" : "collapsed"}`}
             aria-label="Terminal Panel"
           >
-            <div className="terminal-header">
-              <div className="terminal-title">
-                <span>Terminal</span>
-                <span className="tree-tag">placeholder</span>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setTerminalOpen((v) => !v)}
-              >
-                {terminalOpen ? "Collapse" : "Expand"}
-              </button>
-            </div>
-            {terminalOpen && (
-              <div className="terminal-body">
-                <div>
-                  <span className="terminal-prompt">sysdeck</span>:
-                  {currentDir || "~"}$ _
-                </div>
-                <div style={{ marginTop: "6px", color: "var(--text-muted)" }}>
-                  Integrated PTY terminal will be connected in a later phase.
-                </div>
-              </div>
-            )}
+            <TerminalPanel
+              open={terminalOpen}
+              cwd={currentDir}
+              onToggleCollapse={() => setTerminalOpen((v) => !v)}
+            />
           </section>
         </main>
       </div>
