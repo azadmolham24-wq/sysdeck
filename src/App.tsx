@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import "./App.css";
@@ -28,13 +28,39 @@ interface DirectoryListing {
   warnings: string[];
 }
 
-interface OpenFileTab {
+interface FileContentResponse {
   path: string;
   name: string;
   content: string;
   size: number;
   modifiedUnixSecs: number | null;
   permissions: string;
+}
+
+interface SaveFileResponse {
+  path: string;
+  name: string;
+  size: number;
+  modifiedUnixSecs: number | null;
+  permissions: string;
+  preservedPermissions: boolean;
+}
+
+interface OpenFileTab {
+  id: string;
+  path: string | null;
+  name: string;
+  content: string;
+  savedContent: string;
+  size: number;
+  modifiedUnixSecs: number | null;
+  permissions: string;
+}
+
+interface PermissionPrompt {
+  tabId: string;
+  targetPath: string;
+  message: string;
 }
 
 interface EnvironmentSummary {
@@ -87,11 +113,19 @@ function kindBadge(kind: EntryKind): string {
   }
 }
 
-function formatIpcError(err: unknown): string {
-  if (typeof err === "object" && err !== null && "message" in err) {
-    return String((err as { message: unknown }).message);
+function parseIpcError(err: unknown): { code: string | null; message: string } {
+  if (typeof err === "object" && err !== null) {
+    const obj = err as { code?: unknown; message?: unknown };
+    return {
+      code: typeof obj.code === "string" ? obj.code : null,
+      message: "message" in obj ? String(obj.message) : String(err),
+    };
   }
-  return String(err);
+  return { code: null, message: String(err) };
+}
+
+function isTabDirty(tab: OpenFileTab): boolean {
+  return tab.path === null ? tab.content.length > 0 : tab.content !== tab.savedContent;
 }
 
 export function App() {
@@ -106,12 +140,23 @@ export function App() {
   const [dirLoading, setDirLoading] = useState(false);
 
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([]);
-  const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [savingTabId, setSavingTabId] = useState<string | null>(null);
+  const [saveAsTabId, setSaveAsTabId] = useState<string | null>(null);
+  const [saveAsPath, setSaveAsPath] = useState("");
+  const [confirmCloseTabId, setConfirmCloseTabId] = useState<string | null>(null);
+  const [permissionPrompt, setPermissionPrompt] = useState<PermissionPrompt | null>(
+    null,
+  );
+  const untitledCounterRef = useRef(1);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
 
   const [envSummary, setEnvSummary] = useState<EnvironmentSummary | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const activeFile = openTabs.find((t) => t.id === activeTabId) ?? null;
 
   const browseDirectory = useCallback(
     async (targetPath: string) => {
@@ -127,7 +172,7 @@ export function App() {
         setCurrentDir(res.path);
         setPathInput(res.path);
       } catch (err) {
-        setErrorBanner(formatIpcError(err));
+        setErrorBanner(parseIpcError(err).message);
       } finally {
         setDirLoading(false);
       }
@@ -140,23 +185,169 @@ export function App() {
       if (!inTauri) return;
       const existing = openTabs.find((t) => t.path === filePath);
       if (existing) {
-        setActiveTabPath(filePath);
+        setActiveTabId(existing.id);
         return;
       }
       setErrorBanner(null);
       try {
-        const loaded = await invoke<OpenFileTab>("read_file_content", {
+        const loaded = await invoke<FileContentResponse>("read_file_content", {
           path: filePath,
         });
+        const newTab: OpenFileTab = {
+          id: loaded.path,
+          path: loaded.path,
+          name: loaded.name,
+          content: loaded.content,
+          savedContent: loaded.content,
+          size: loaded.size,
+          modifiedUnixSecs: loaded.modifiedUnixSecs,
+          permissions: loaded.permissions,
+        };
         setOpenTabs((prev) =>
-          prev.some((t) => t.path === loaded.path) ? prev : [...prev, loaded],
+          prev.some((t) => t.path === loaded.path) ? prev : [...prev, newTab],
         );
-        setActiveTabPath(loaded.path);
+        setActiveTabId(newTab.id);
       } catch (err) {
-        setErrorBanner(formatIpcError(err));
+        setErrorBanner(parseIpcError(err).message);
       }
     },
     [inTauri, openTabs],
+  );
+
+  const createNewTab = useCallback(() => {
+    const num = untitledCounterRef.current++;
+    const id = `untitled-${num}`;
+    const newTab: OpenFileTab = {
+      id,
+      path: null,
+      name: `untitled-${num}.txt`,
+      content: "",
+      savedContent: "",
+      size: 0,
+      modifiedUnixSecs: null,
+      permissions: "rw-r--r--",
+    };
+    setOpenTabs((prev) => [...prev, newTab]);
+    setActiveTabId(id);
+    setPermissionPrompt(null);
+  }, []);
+
+  const openSaveAsForTab = useCallback(
+    (tab: OpenFileTab) => {
+      const defaultPath =
+        tab.path ?? (currentDir ? `${currentDir.replace(/\/+$/, "")}/${tab.name}` : tab.name);
+      setSaveAsTabId(tab.id);
+      setSaveAsPath(defaultPath);
+      setPermissionPrompt(null);
+    },
+    [currentDir],
+  );
+
+  const performSave = useCallback(
+    async (tab: OpenFileTab, targetPath: string): Promise<boolean> => {
+      if (!inTauri) {
+        setErrorBanner("Saving requires running inside the SysDeck Tauri app.");
+        return false;
+      }
+      const trimmed = targetPath.trim();
+      if (!trimmed) {
+        setErrorBanner("Save path must not be empty.");
+        return false;
+      }
+
+      const contentSnapshot = tab.content;
+      setSavingTabId(tab.id);
+      setErrorBanner(null);
+      setPermissionPrompt(null);
+
+      try {
+        const res = await invoke<SaveFileResponse>("save_file_content", {
+          path: trimmed,
+          content: contentSnapshot,
+        });
+
+        setOpenTabs((prev) => {
+          const withoutDuplicate = prev.filter(
+            (t) => t.id === tab.id || t.path !== res.path,
+          );
+          return withoutDuplicate.map((t) =>
+            t.id === tab.id
+              ? {
+                  ...t,
+                  id: res.path,
+                  path: res.path,
+                  name: res.name,
+                  savedContent: contentSnapshot,
+                  size: res.size,
+                  modifiedUnixSecs: res.modifiedUnixSecs,
+                  permissions: res.permissions,
+                }
+              : t,
+          );
+        });
+        setActiveTabId((curr) => (curr === tab.id ? res.path : curr));
+        setSaveAsTabId(null);
+
+        if (currentDir && res.path.startsWith(currentDir)) {
+          void browseDirectory(currentDir);
+        }
+        return true;
+      } catch (err) {
+        const parsed = parseIpcError(err);
+        if (parsed.code === "PERMISSION_DENIED") {
+          setPermissionPrompt({
+            tabId: tab.id,
+            targetPath: trimmed,
+            message: parsed.message,
+          });
+        } else {
+          setErrorBanner(
+            `Failed to save ${trimmed}: ${parsed.message}. Your unsaved edits are still in the tab.`,
+          );
+        }
+        return false;
+      } finally {
+        setSavingTabId(null);
+      }
+    },
+    [inTauri, currentDir, browseDirectory],
+  );
+
+  const handleSaveActive = useCallback(() => {
+    if (!activeFile) return;
+    if (!activeFile.path) {
+      openSaveAsForTab(activeFile);
+      return;
+    }
+    void performSave(activeFile, activeFile.path);
+  }, [activeFile, openSaveAsForTab, performSave]);
+
+  const forceCloseTab = useCallback(
+    (id: string) => {
+      setOpenTabs((prev) => {
+        const next = prev.filter((t) => t.id !== id);
+        if (activeTabId === id) {
+          setActiveTabId(next.length > 0 ? next[next.length - 1].id : null);
+        }
+        return next;
+      });
+      if (confirmCloseTabId === id) setConfirmCloseTabId(null);
+      if (saveAsTabId === id) setSaveAsTabId(null);
+      if (permissionPrompt?.tabId === id) setPermissionPrompt(null);
+    },
+    [activeTabId, confirmCloseTabId, saveAsTabId, permissionPrompt],
+  );
+
+  const requestCloseTab = useCallback(
+    (tab: OpenFileTab) => {
+      if (isTabDirty(tab)) {
+        setActiveTabId(tab.id);
+        setConfirmCloseTabId(tab.id);
+      } else {
+        forceCloseTab(tab.id);
+      }
+    },
+    [forceCloseTab],
   );
 
   useEffect(() => {
@@ -176,7 +367,7 @@ export function App() {
       .then((dir) => {
         void browseDirectory(dir);
       })
-      .catch((err) => setErrorBanner(formatIpcError(err)));
+      .catch((err) => setErrorBanner(parseIpcError(err).message));
   }, [inTauri, browseDirectory]);
 
   useEffect(() => {
@@ -218,17 +409,30 @@ export function App() {
     };
   }, [inTauri, openFile]);
 
-  const closeTab = (path: string) => {
-    setOpenTabs((prev) => {
-      const next = prev.filter((t) => t.path !== path);
-      if (activeTabPath === path) {
-        setActiveTabPath(next.length > 0 ? next[next.length - 1].path : null);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (!activeFile) return;
+        if (e.shiftKey) {
+          openSaveAsForTab(activeFile);
+        } else {
+          handleSaveActive();
+        }
       }
-      return next;
-    });
-  };
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeFile, handleSaveActive, openSaveAsForTab]);
 
-  const activeFile = openTabs.find((t) => t.path === activeTabPath) ?? null;
+  const updateActiveContent = (nextContent: string) => {
+    if (!activeFile) return;
+    setOpenTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeFile.id ? { ...t, content: nextContent } : t,
+      ),
+    );
+  };
 
   const envLabel = envSummary
     ? [
@@ -236,6 +440,9 @@ export function App() {
         envSummary.desktops[0]?.name ?? "Desktop",
       ].join(" • ")
     : "Linux • Preview";
+
+  const activeDirty = activeFile ? isTabDirty(activeFile) : false;
+  const lineCount = activeFile ? activeFile.content.split("\n").length : 0;
 
   return (
     <div className="shell-root">
@@ -391,7 +598,7 @@ export function App() {
               ) : (
                 listing?.entries.map((entry) => {
                   const isBroken = entry.kind === "brokenSymlink";
-                  const isActive = activeTabPath === entry.path;
+                  const isActive = activeFile?.path === entry.path;
                   return (
                     <button
                       key={entry.path}
@@ -463,16 +670,22 @@ export function App() {
           <section className="editor-area" aria-label="Editor Workspace">
             <div className="tab-bar" role="tablist">
               {openTabs.map((file) => {
-                const isActive = file.path === activeTabPath;
+                const isActive = file.id === activeTabId;
+                const dirty = isTabDirty(file);
                 return (
                   <div
-                    key={file.path}
+                    key={file.id}
                     role="tab"
                     aria-selected={isActive}
-                    title={file.path}
-                    className={`editor-tab ${isActive ? "active" : ""}`}
-                    onClick={() => setActiveTabPath(file.path)}
+                    title={file.path ?? "Unsaved file"}
+                    className={`editor-tab ${isActive ? "active" : ""} ${dirty ? "dirty" : ""}`}
+                    onClick={() => setActiveTabId(file.id)}
                   >
+                    {dirty && (
+                      <span className="dirty-dot" title="Unsaved changes">
+                        •
+                      </span>
+                    )}
                     <span>{file.name}</span>
                     <button
                       type="button"
@@ -480,7 +693,7 @@ export function App() {
                       aria-label={`Close ${file.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        closeTab(file.path);
+                        requestCloseTab(file);
                       }}
                     >
                       ×
@@ -488,23 +701,202 @@ export function App() {
                   </div>
                 );
               })}
+              <button
+                type="button"
+                className="tab-new-btn"
+                onClick={createNewTab}
+                title="New empty file tab"
+              >
+                + New
+              </button>
             </div>
 
+            {activeFile && (
+              <div className="editor-toolbar">
+                <div className="editor-toolbar-path">
+                  <span>{activeFile.path ?? "Unsaved buffer"}</span>
+                  {activeDirty && (
+                    <span className="dirty-badge">Unsaved changes</span>
+                  )}
+                </div>
+                <div className="editor-toolbar-actions">
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={
+                      savingTabId === activeFile.id ||
+                      (!activeDirty && activeFile.path !== null)
+                    }
+                    onClick={handleSaveActive}
+                    title="Save (Ctrl+S)"
+                  >
+                    {savingTabId === activeFile.id ? "Saving..." : "Save"}
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={savingTabId === activeFile.id}
+                    onClick={() => openSaveAsForTab(activeFile)}
+                    title="Save As (Ctrl+Shift+S)"
+                  >
+                    Save As
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeFile && saveAsTabId === activeFile.id && (
+              <form
+                className="save-as-bar"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void performSave(activeFile, saveAsPath);
+                }}
+              >
+                <span className="save-as-label">Save As:</span>
+                <input
+                  type="text"
+                  className="explorer-path-input save-as-input"
+                  value={saveAsPath}
+                  onChange={(e) => setSaveAsPath(e.target.value)}
+                  placeholder="/path/to/save-file"
+                  autoFocus
+                />
+                <button type="submit" className="mini-btn">
+                  Write File
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={() => setSaveAsTabId(null)}
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
+
+            {activeFile && permissionPrompt?.tabId === activeFile.id && (
+              <div className="permission-prompt" role="alert">
+                <div className="permission-prompt-text">
+                  <strong>Permission required to write file</strong>
+                  <span>
+                    {permissionPrompt.message} Your edits are still safely kept
+                    in this tab. Choose how to proceed:
+                  </span>
+                </div>
+                <div className="permission-prompt-actions">
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => openSaveAsForTab(activeFile)}
+                  >
+                    Save As...
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() =>
+                      void performSave(activeFile, permissionPrompt.targetPath)
+                    }
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => setPermissionPrompt(null)}
+                  >
+                    Keep Editing
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeFile && confirmCloseTabId === activeFile.id && (
+              <div className="close-confirm-bar" role="alert">
+                <span>
+                  Discard unsaved changes to <strong>{activeFile.name}</strong>?
+                </span>
+                <div className="permission-prompt-actions">
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={async () => {
+                      if (!activeFile.path) {
+                        setConfirmCloseTabId(null);
+                        openSaveAsForTab(activeFile);
+                        return;
+                      }
+                      const ok = await performSave(activeFile, activeFile.path);
+                      if (ok) forceCloseTab(activeFile.id);
+                    }}
+                  >
+                    Save & Close
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn danger-btn"
+                    onClick={() => forceCloseTab(activeFile.id)}
+                  >
+                    Discard
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => setConfirmCloseTabId(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
             {activeFile ? (
-              <div className="editor-surface">
-                {activeFile.content.split("\n").map((line, index) => (
-                  <div key={index} className="code-line">
-                    <span className="line-num">{index + 1}</span>
-                    <span className="line-text">{line || " "}</span>
-                  </div>
-                ))}
+              <div className="editor-workspace-grid">
+                <div className="editor-gutter" ref={gutterRef} aria-hidden="true">
+                  {Array.from({ length: lineCount }, (_, index) => (
+                    <div key={index} className="gutter-line">
+                      {index + 1}
+                    </div>
+                  ))}
+                </div>
+                <textarea
+                  className="editor-textarea"
+                  value={activeFile.content}
+                  spellCheck={false}
+                  wrap="off"
+                  aria-label={`Editor for ${activeFile.name}`}
+                  onScroll={(e) => {
+                    if (gutterRef.current) {
+                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                    }
+                  }}
+                  onChange={(e) => updateActiveContent(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Tab") {
+                      e.preventDefault();
+                      const el = e.currentTarget;
+                      const start = el.selectionStart;
+                      const end = el.selectionEnd;
+                      const updated =
+                        activeFile.content.slice(0, start) +
+                        "  " +
+                        activeFile.content.slice(end);
+                      updateActiveContent(updated);
+                      requestAnimationFrame(() => {
+                        el.selectionStart = start + 2;
+                        el.selectionEnd = start + 2;
+                      });
+                    }
+                  }}
+                />
               </div>
             ) : (
               <div className="editor-empty">
                 <strong>No file open</strong>
                 <span>
-                  Click or drag a file from the Explorer, or drop a file/folder
-                  into the window.
+                  Click or drag a file from the Explorer, drop a file/folder
+                  into the window, or click + New.
                 </span>
               </div>
             )}
@@ -545,10 +937,10 @@ export function App() {
       <footer className="statusbar">
         <span>
           {activeFile
-            ? `${activeFile.path} • ${formatBytes(activeFile.size)} • ${activeFile.permissions}`
+            ? `${activeFile.path ?? activeFile.name} • ${formatBytes(activeFile.size)} • ${activeFile.permissions}${activeDirty ? " • Modified" : ""}`
             : currentDir
               ? `Browsing ${currentDir}`
-              : "Read-only file explorer"}
+              : "File explorer & editor"}
         </span>
         <span>Section: {activeNav}</span>
       </footer>

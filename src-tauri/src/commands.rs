@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use app_core::{
-    list_directory as core_list_directory, read_file_for_editor, AppError, AppPaths, AppSettings,
-    DesktopInfo, DirectoryListing, DistroInfo, FileContent, SettingsLoadResult,
+    list_directory as core_list_directory, read_file_for_editor, save_file as core_save_file,
+    AppError, AppPaths, AppSettings, DesktopInfo, DirectoryListing, DistroInfo, FileContent,
+    SaveFileResult, SettingsLoadResult,
 };
 use serde::Serialize;
 use tauri::State;
@@ -91,4 +92,14 @@ pub fn read_file_content(path: String) -> Result<FileContent, AppError> {
         return Err(AppError::InvalidInput("path must not be empty".to_string()));
     }
     read_file_for_editor(Path::new(trimmed))
+}
+
+/// Atomically writes UTF-8 text to `path`, preserving permissions where practical and never elevating privileges.
+#[tauri::command]
+pub fn save_file_content(path: String, content: String) -> Result<SaveFileResult, AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("path must not be empty".to_string()));
+    }
+    core_save_file(Path::new(trimmed), &content)
 }

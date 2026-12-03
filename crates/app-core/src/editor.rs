@@ -1,0 +1,281 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+use crate::fs::{format_permissions, modified_secs};
+use crate::models::AppError;
+
+/// Metadata returned after a successful editor save or save-as operation.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveFileResult {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub modified_unix_secs: Option<u64>,
+    pub permissions: String,
+    pub preserved_permissions: bool,
+}
+
+fn map_io_err(path: &Path, err: std::io::Error) -> AppError {
+    match err.kind() {
+        std::io::ErrorKind::PermissionDenied => AppError::PermissionDenied(format!(
+            "{} ({err}). SysDeck does not elevate privileges automatically.",
+            path.display()
+        )),
+        std::io::ErrorKind::NotFound => AppError::NotFound(path.display().to_string()),
+        _ => AppError::Io(err),
+    }
+}
+
+fn resolve_save_target(path: &Path) -> Result<(PathBuf, PathBuf), AppError> {
+    if path.as_os_str().is_empty() {
+        return Err(AppError::InvalidInput("path must not be empty".to_string()));
+    }
+
+    let target_path = match fs::symlink_metadata(path) {
+        Ok(sym_meta) if sym_meta.file_type().is_symlink() => {
+            fs::canonicalize(path).map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => AppError::InvalidInput(format!(
+                    "cannot write to broken symlink: {}",
+                    path.display()
+                )),
+                _ => map_io_err(path, err),
+            })?
+        }
+        Ok(_) => path.to_path_buf(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(err) => return Err(map_io_err(path, err)),
+    };
+
+    let parent_dir = target_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "target path has no parent directory: {}",
+                target_path.display()
+            ))
+        })?
+        .to_path_buf();
+
+    Ok((target_path, parent_dir))
+}
+
+/// Atomically writes UTF-8 text to `path`, preserving existing file permissions where practical.
+///
+/// Never elevates privileges. Permission failures return [`AppError::PermissionDenied`] and leave
+/// any existing file untouched.
+pub fn save_file(path: &Path, content: &str) -> Result<SaveFileResult, AppError> {
+    let (target_path, parent_dir) = resolve_save_target(path)?;
+
+    let existing_permissions = match fs::metadata(&target_path) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                return Err(AppError::InvalidInput(format!(
+                    "cannot overwrite directory: {}",
+                    target_path.display()
+                )));
+            }
+            let perms = meta.permissions();
+            if perms.readonly() {
+                return Err(AppError::PermissionDenied(format!(
+                    "{} is read-only. SysDeck does not elevate privileges automatically.",
+                    target_path.display()
+                )));
+            }
+            Some(perms)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(map_io_err(&target_path, err)),
+    };
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent_dir.join(format!(".sysdeck-edit.tmp.{}.{nanos}", std::process::id()));
+
+    let mut preserved_permissions = false;
+    let write_res = (|| -> Result<(), AppError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|err| map_io_err(&target_path, err))?;
+
+        file.write_all(content.as_bytes())
+            .map_err(|err| map_io_err(&target_path, err))?;
+        file.sync_all().map_err(|err| map_io_err(&target_path, err))?;
+        drop(file);
+
+        if let Some(perms) = existing_permissions {
+            fs::set_permissions(&tmp_path, perms)
+                .map_err(|err| map_io_err(&target_path, err))?;
+            preserved_permissions = true;
+        }
+
+        fs::rename(&tmp_path, &target_path).map_err(|err| map_io_err(&target_path, err))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let saved_meta = fs::metadata(&target_path).map_err(|err| map_io_err(&target_path, err))?;
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+
+    Ok(SaveFileResult {
+        path: path.to_path_buf(),
+        name,
+        size: saved_meta.len(),
+        modified_unix_secs: modified_secs(&saved_meta),
+        permissions: format_permissions(&saved_meta),
+        preserved_permissions,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sysdeck-editor-{name}-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn saves_new_file_and_returns_metadata() {
+        let root = temp_dir("save-new");
+        let file_path = root.join("hello.conf");
+
+        let res = save_file(&file_path, "bind = SUPER, Q, killactive\n")
+            .expect("saving new file should succeed");
+        assert_eq!(res.path, file_path);
+        assert_eq!(res.name, "hello.conf");
+        assert!(!res.preserved_permissions);
+        assert_eq!(
+            fs::read_to_string(&file_path).unwrap(),
+            "bind = SUPER, Q, killactive\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_existing_file_permissions_on_save() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("preserve-perms");
+        let file_path = root.join("script.sh");
+        fs::write(&file_path, "#!/bin/sh\necho old\n").unwrap();
+        fs::set_permissions(&file_path, fs::Permissions::from_mode(0o750)).unwrap();
+
+        let res = save_file(&file_path, "#!/bin/sh\necho new\n")
+            .expect("saving writable file should succeed");
+        assert!(res.preserved_permissions);
+
+        let mode = fs::metadata(&file_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o750);
+        assert_eq!(
+            fs::read_to_string(&file_path).unwrap(),
+            "#!/bin/sh\necho new\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_readonly_file_without_modifying_contents() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("readonly");
+        let file_path = root.join("locked.nix");
+        fs::write(&file_path, "{ original = true; }\n").unwrap();
+        fs::set_permissions(&file_path, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let err = save_file(&file_path, "{ modified = true; }\n")
+            .expect_err("saving readonly file must fail");
+        assert!(
+            matches!(err, AppError::PermissionDenied(_)),
+            "expected PermissionDenied, got {err:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&file_path).unwrap(),
+            "{ original = true; }\n"
+        );
+
+        let _ = fs::set_permissions(&file_path, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_writable_directory_without_temp_leftovers() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("locked-dir");
+        let file_path = root.join("config.txt");
+        fs::write(&file_path, "initial\n").unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let err = save_file(&file_path, "updated\n")
+            .expect_err("saving inside chmod 555 dir must fail");
+        let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o755));
+
+        assert!(
+            matches!(err, AppError::PermissionDenied(_)),
+            "expected PermissionDenied, got {err:?}"
+        );
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), "initial\n");
+        let entries: Vec<_> = fs::read_dir(&root).unwrap().collect();
+        assert_eq!(entries.len(), 1, "no leftover temp files should remain");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_directory_target() {
+        let root = temp_dir("dir-target");
+        let err = save_file(&root, "content").expect_err("saving to directory must fail");
+        assert!(matches!(err, AppError::InvalidInput(_)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_through_valid_symlink_without_breaking_link() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("symlink-save");
+        let real_path = root.join("real.conf");
+        let link_path = root.join("link.conf");
+        fs::write(&real_path, "old\n").unwrap();
+        symlink(&real_path, &link_path).unwrap();
+
+        let res = save_file(&link_path, "new\n").expect("saving through symlink should work");
+        assert_eq!(res.path, link_path);
+        assert!(fs::symlink_metadata(&link_path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real_path).unwrap(), "new\n");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

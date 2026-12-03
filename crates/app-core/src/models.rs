@@ -10,6 +10,8 @@ pub enum AppError {
     InvalidInput(String),
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
     #[error("unsupported operation: {0}")]
     Unsupported(String),
     #[error("I/O error: {0}")]
@@ -24,6 +26,7 @@ impl AppError {
         match self {
             Self::InvalidInput(_) => "INVALID_INPUT",
             Self::NotFound(_) => "NOT_FOUND",
+            Self::PermissionDenied(_) => "PERMISSION_DENIED",
             Self::Unsupported(_) => "UNSUPPORTED",
             Self::Io(_) => "IO_ERROR",
             Self::Integration(_) => "INTEGRATION_ERROR",

@@ -64,7 +64,7 @@ pub struct FileContent {
     pub permissions: String,
 }
 
-fn format_permissions(meta: &Metadata) -> String {
+pub(crate) fn format_permissions(meta: &Metadata) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -88,7 +88,7 @@ fn format_permissions(meta: &Metadata) -> String {
     }
 }
 
-fn modified_secs(meta: &Metadata) -> Option<u64> {
+pub(crate) fn modified_secs(meta: &Metadata) -> Option<u64> {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
