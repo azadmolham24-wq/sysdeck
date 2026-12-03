@@ -37,6 +37,12 @@ pub trait DesktopIntegration: Send + Sync {
 #[async_trait]
 pub trait ConfigValidator: Send + Sync {
     fn id(&self) -> &'static str;
+
+    /// Short, plain-language name shown next to diagnostics in the UI.
+    fn display_name(&self) -> &'static str {
+        self.id()
+    }
+
     fn supports(&self, path: &Path) -> bool;
     async fn validate(&self, path: &Path, content: &str) -> Result<ValidationReport, AppError>;
 }

@@ -2,11 +2,12 @@ use std::path::{Path, PathBuf};
 
 use app_core::{
     decode_for_diff_preview, list_directory as core_list_directory, read_file_for_editor,
-    save_file as core_save_file, AppError, AppPaths, AppSettings, BackupSnapshot, BackupStore,
-    DesktopInfo, DiffPreview, DiffSide, DirectoryListing, DistroInfo, FileContent, LineEnding,
-    RestoreResult, SaveFileResult, SettingsLoadResult, TextEncoding,
+    save_file as core_save_file, test_configurations, AppError, AppPaths, AppSettings,
+    BackupSnapshot, BackupStore, DesktopInfo, DiffPreview, DiffSide, DirectoryListing,
+    DistroInfo, FileContent, LineEnding, RestoreResult, SaveFileResult, SettingsLoadResult,
+    TestConfigInput, TestReport, TextEncoding,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::terminal::{TerminalManager, TerminalSessionInfo};
@@ -242,4 +243,45 @@ pub fn diff_with_backup(
     };
 
     Ok(DiffPreview::new(snapshot.original_path.clone(), base, compare))
+}
+
+/// One file to test, as sent by the UI.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestConfigFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// Runs the registered validators over in-memory file content and reports the
+/// combined result.
+///
+/// Read-only: nothing is written, applied, reloaded, or switched. A passing
+/// report means the static checks found no errors, not that the configuration
+/// will work at runtime.
+#[tauri::command]
+pub async fn test_configuration(
+    state: State<'_, AppState>,
+    files: Vec<TestConfigFile>,
+) -> Result<TestReport, AppError> {
+    if files.is_empty() {
+        return Err(AppError::InvalidInput(
+            "at least one file must be tested".to_string(),
+        ));
+    }
+
+    let inputs = files
+        .into_iter()
+        .map(|file| {
+            let path = file.path.trim();
+            if path.is_empty() {
+                return Err(AppError::InvalidInput(
+                    "path must not be empty".to_string(),
+                ));
+            }
+            Ok(TestConfigInput::new(path, file.content))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+
+    test_configurations(state.registry.validators(), &inputs).await
 }

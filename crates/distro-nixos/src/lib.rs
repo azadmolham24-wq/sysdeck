@@ -95,6 +95,10 @@ impl ConfigValidator for NixConfigValidator {
         "nix-syntax"
     }
 
+    fn display_name(&self) -> &'static str {
+        "Nix syntax"
+    }
+
     fn supports(&self, path: &Path) -> bool {
         path.extension().and_then(|s| s.to_str()) == Some("nix")
     }

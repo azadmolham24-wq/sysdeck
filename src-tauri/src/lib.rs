@@ -3,7 +3,7 @@ pub mod terminal;
 
 use std::sync::Arc;
 
-use app_core::{AppPaths, IntegrationRegistry};
+use app_core::{AppPaths, BasicTextValidator, IntegrationRegistry};
 use tauri::Manager;
 use desktop_hyprland::{HyprlandConfigValidator, HyprlandDesktop};
 use distro_nixos::{NixConfigValidator, NixosDistro};
@@ -21,6 +21,7 @@ pub fn build_registry() -> IntegrationRegistry {
     registry.register_desktop(Arc::new(HyprlandDesktop));
     registry.register_validator(Arc::new(NixConfigValidator));
     registry.register_validator(Arc::new(HyprlandConfigValidator));
+    registry.register_validator(Arc::new(BasicTextValidator));
     registry
 }
 
@@ -49,6 +50,7 @@ pub fn run() {
             commands::restore_backup,
             commands::diff_editor_buffer,
             commands::diff_with_backup,
+            commands::test_configuration,
             commands::create_terminal_session,
             commands::write_terminal,
             commands::resize_terminal,
@@ -77,11 +79,11 @@ mod tests {
         let registry = build_registry();
         assert_eq!(registry.distros().len(), 1);
         assert_eq!(registry.desktops().len(), 1);
-        assert_eq!(registry.validators().len(), 2);
-        assert_eq!(registry.validators_for(Path::new("flake.nix")).len(), 1);
+        assert_eq!(registry.validators().len(), 3);
+        assert_eq!(registry.validators_for(Path::new("flake.nix")).len(), 2);
         assert_eq!(
             registry.validators_for(Path::new("hyprland.conf")).len(),
-            1
+            2
         );
     }
 }

@@ -10,6 +10,7 @@ import {
 import { TerminalPanel } from "./TerminalPanel";
 import { BackupPanel } from "./BackupPanel";
 import { ChangesPanel } from "./ChangesPanel";
+import { TestReportPanel, type TestReport } from "./TestReportPanel";
 import "./App.css";
 
 type NavSection =
@@ -216,6 +217,8 @@ export function App() {
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
   const [envSummary, setEnvSummary] = useState<EnvironmentSummary | null>(null);
+  const [testReport, setTestReport] = useState<TestReport | null>(null);
+  const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -559,6 +562,29 @@ export function App() {
     el.scrollTop = Math.max(0, lineNum * 19.375 - el.clientHeight / 3);
   };
 
+  const handleTestConfiguration = useCallback(async () => {
+    if (!activeFile) return;
+    if (!inTauri) {
+      setErrorBanner("Testing requires running inside the SysDeck Tauri app.");
+      return;
+    }
+    const path = activeFile.path ?? activeFile.name;
+    setTesting(true);
+    setErrorBanner(null);
+    try {
+      const report = await invoke<TestReport>("test_configuration", {
+        files: [{ path, content: activeFile.content }],
+      });
+      setTestReport(report);
+    } catch (err) {
+      setErrorBanner(
+        `Could not test ${path}: ${parseIpcError(err).message}`,
+      );
+    } finally {
+      setTesting(false);
+    }
+  }, [activeFile, inTauri]);
+
   const handleReplaceOne = () => {
     if (!activeFile || matchIndices.length === 0 || !searchQuery) return;
     const start = matchIndices[safeMatchIdx];
@@ -628,6 +654,13 @@ export function App() {
 
   const activeDirty = activeFile ? isTabDirty(activeFile) : false;
   const lineCount = activeFile ? activeFile.content.split("\n").length : 0;
+  // Only show a report for the file it was produced for; switching tabs hides it.
+  const visibleTestReport =
+    testReport &&
+    activeFile &&
+    testReport.files[0]?.path === (activeFile.path ?? activeFile.name)
+      ? testReport
+      : null;
 
   return (
     <div className="shell-root">
@@ -925,6 +958,15 @@ export function App() {
                   )}
                 </div>
                 <div className="editor-toolbar-actions">
+                  <button
+                    type="button"
+                    className="test-btn"
+                    disabled={testing || !inTauri}
+                    onClick={() => void handleTestConfiguration()}
+                    title="Run the read-only configuration checks on this buffer"
+                  >
+                    {testing ? "Testing…" : "Test Configuration"}
+                  </button>
                   <span className="meta-pill">{languageLabel(activeLanguage)}</span>
                   <span className="meta-pill">
                     {formatEncodingLabel(activeFile.encoding)}
@@ -967,6 +1009,8 @@ export function App() {
                 </div>
               </div>
             )}
+
+            {visibleTestReport && <TestReportPanel report={visibleTestReport} />}
 
             {activeFile && activeFile.warnings.length > 0 && (
               <div className="notice-bar">

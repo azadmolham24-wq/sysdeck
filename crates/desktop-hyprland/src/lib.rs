@@ -82,6 +82,10 @@ impl ConfigValidator for HyprlandConfigValidator {
         "hyprland-conf"
     }
 
+    fn display_name(&self) -> &'static str {
+        "Hyprland config"
+    }
+
     fn supports(&self, path: &Path) -> bool {
         let is_hypr_name = path
             .file_name()
