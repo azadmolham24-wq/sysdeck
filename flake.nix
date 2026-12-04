@@ -49,6 +49,7 @@
             nativeBuildInputs = with pkgs; [
               pkg-config
               wrapGAppsHook3
+              imagemagick
               nodejs
               npmHooks.npmConfigHook
             ];
@@ -82,6 +83,31 @@
             # wrapper so `nix run` works without `nix develop`.
             preFixup = ''
               gappsWrapperArgs+=(--set WEBKIT_DISABLE_DMABUF_RENDERER 1)
+
+              # Debug: echo paths
+              echo "postFixup: \$out is $out"
+              echo "postFixup: cwd is $(pwd)"
+              ls -la "$out" 2>/dev/null || echo "\$out does not exist yet"
+            '';
+
+            # Post-fixup hook to install desktop entry and icons
+            postFixup = ''
+              echo "postFixup running, \$out = $out"
+              mkdir -p "$out/share/applications"
+              cat > "$out/share/applications/sysdeck.desktop" << EOFDESKTOP
+[Desktop Entry]
+Name=SysDeck
+Exec=sysdeck
+Categories=System;Settings;
+StartupWMClass=sysdeck
+Terminal=false
+Type=Application
+Icon=sysdeck
+EOFDESKTOP
+
+              mkdir -p "$out/share/icons/hicolor/32x32/apps"
+              cp src-tauri/icons/icon.png "$out/share/icons/hicolor/32x32/apps/sysdeck.png"
+              echo "copied icon to $out/share/icons/hicolor/32x32/apps/sysdeck.png"
             '';
 
             meta = with lib; {
@@ -125,7 +151,7 @@
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
 
             shellHook = ''
-              export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
+              export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
               export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules"
               export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:${pkgs.xz.out}/lib:$LD_LIBRARY_PATH"
               export WEBKIT_DISABLE_DMABUF_RENDERER=1
