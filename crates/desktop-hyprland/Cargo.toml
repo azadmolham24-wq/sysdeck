@@ -4,11 +4,13 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Hyprland desktop integration and config validator stub for SysDeck"
+description = "Hyprland desktop integration and config validator for SysDeck"
 
 [dependencies]
 app-core = { path = "../app-core" }
 async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

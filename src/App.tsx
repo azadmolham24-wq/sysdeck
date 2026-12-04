@@ -12,6 +12,7 @@ import { BackupPanel } from "./BackupPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { TestReportPanel, type TestReport } from "./TestReportPanel";
 import { NixosPanel } from "./NixosPanel";
+import { HyprlandPanel } from "./HyprlandPanel";
 import "./App.css";
 
 type NavSection =
@@ -896,6 +897,11 @@ export function App() {
             />
           ) : activeNav === "nixos" ? (
             <NixosPanel
+              inTauri={inTauri}
+              onClose={() => setActiveNav("explorer")}
+            />
+          ) : activeNav === "hyprland" ? (
+            <HyprlandPanel
               inTauri={inTauri}
               onClose={() => setActiveNav("explorer")}
             />

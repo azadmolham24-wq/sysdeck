@@ -16,13 +16,15 @@ pub struct AppState {
     pub paths: AppPaths,
     /// Generations and confirmed switch/rollback operations.
     pub nixos: NixosOperations,
+    /// Read-only Hyprland detection, config discovery, and section summary.
+    pub hyprland: HyprlandDesktop,
 }
 
 /// Builds the default [`IntegrationRegistry`] wired with V1 NixOS + Hyprland integrations.
 pub fn build_registry() -> IntegrationRegistry {
     let mut registry = IntegrationRegistry::new();
     registry.register_distro(Arc::new(NixosDistro::new()));
-    registry.register_desktop(Arc::new(HyprlandDesktop));
+    registry.register_desktop(Arc::new(HyprlandDesktop::new()));
     registry.register_validator(Arc::new(NixConfigValidator::new()));
     registry.register_validator(Arc::new(NixFlakeCheckValidator::new()));
     registry.register_validator(Arc::new(HyprlandConfigValidator));
@@ -38,6 +40,7 @@ pub fn run() {
         registry: build_registry(),
         paths,
         nixos: NixosOperations::new(Arc::new(LiveNixosHost)),
+        hyprland: HyprlandDesktop::new(),
     };
 
     let app = tauri::Builder::default()
@@ -57,6 +60,7 @@ pub fn run() {
             commands::diff_editor_buffer,
             commands::diff_with_backup,
             commands::test_configuration,
+            commands::get_hyprland_status,
             commands::list_nixos_configs,
             commands::list_nixos_generations,
             commands::prepare_nixos_operation,
@@ -94,6 +98,11 @@ mod tests {
         assert_eq!(
             registry.validators_for(Path::new("hyprland.conf")).len(),
             2
+        );
+        assert_eq!(
+            registry.validators_for(Path::new("hyprland.lua")).len(),
+            1,
+            "only the Hyprland validator understands Lua configs"
         );
     }
 }

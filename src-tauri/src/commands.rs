@@ -7,6 +7,7 @@ use app_core::{
     DistroInfo, FileContent, GenerationInfo, LineEnding, RestoreResult, SaveFileResult,
     SettingsLoadResult, TestConfigInput, TestReport, TextEncoding,
 };
+use desktop_hyprland::HyprlandStatus;
 use distro_nixos::{
     NixConfigRoot, OperationRun, PendingOperation, SystemOperation,
 };
@@ -246,6 +247,18 @@ pub fn diff_with_backup(
     };
 
     Ok(DiffPreview::new(snapshot.original_path.clone(), base, compare))
+}
+
+/// Reports Hyprland detection, discovered config files (including sourced
+/// files), and recognized sections.
+///
+/// Read-only: nothing is written, reloaded, or applied. The Hyprland module is
+/// independent of the NixOS module and does not require NixOS.
+#[tauri::command]
+pub fn get_hyprland_status(
+    state: State<'_, AppState>,
+) -> Result<HyprlandStatus, AppError> {
+    Ok(state.hyprland.status())
 }
 
 /// Lists discovered NixOS/Home Manager configuration roots so the UI can offer
