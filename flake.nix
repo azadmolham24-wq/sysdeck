@@ -1,5 +1,5 @@
 {
-  description = "SysDeck — Tauri v2 + Rust Linux configuration manager devShell";
+  description = "SysDeck — Tauri v2 + Rust Linux configuration manager";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -9,11 +9,15 @@
     let
       supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
-    in
-    {
-      devShells = forAllSystems (system:
+
+      # Systems that ship the packaged desktop application.
+      packageSystems = [ "x86_64-linux" ];
+
+      perSystem = system:
         let
           pkgs = import nixpkgs { inherit system; };
+          lib = pkgs.lib;
+
           runtimeLibs = with pkgs; [
             webkitgtk_4_1
             libsoup_3
@@ -26,9 +30,81 @@
             openssl
             dbus
           ];
+
+          sysdeck = pkgs.rustPlatform.buildRustPackage {
+            pname = "sysdeck";
+            version = "0.1.0";
+            src = ./.;
+
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+            };
+
+            npmDeps = pkgs.fetchNpmDeps {
+              name = "sysdeck-npm-deps";
+              src = ./.;
+              hash = "sha256-bInqydRAasT3h6MrPd6BMBt7FkhaeCUrcbmSq1AFju4=";
+            };
+
+            nativeBuildInputs = with pkgs; [
+              pkg-config
+              wrapGAppsHook3
+              nodejs
+              npmHooks.npmConfigHook
+            ];
+
+            buildInputs = runtimeLibs ++ (with pkgs; [
+              glib-networking
+              gsettings-desktop-schemas
+            ]);
+
+            npmFlags = [ "--no-audit" "--no-fund" ];
+
+            # Build the Vite frontend before cargo runs, so that the release
+            # binary embeds ../dist (the --no-bundle behavior of `tauri build`).
+            preBuild = ''
+              export HOME="$TMPDIR"
+              npm ci --offline
+              patchShebangs node_modules
+              npm run build
+            '';
+
+            # Match `tauri build --no-bundle`: embed the built frontend
+            # instead of starting the dev server on localhost.
+            cargoBuildFlags = [
+              "-p" "sysdeck"
+              "--features" "tauri/custom-protocol"
+            ];
+
+            doCheck = false;
+
+            # Tauri's window needs this at runtime; bake it into the gapps
+            # wrapper so `nix run` works without `nix develop`.
+            preFixup = ''
+              gappsWrapperArgs+=(--set WEBKIT_DISABLE_DMABUF_RENDERER 1)
+            '';
+
+            meta = with lib; {
+              description = "Tauri v2 + Rust Linux configuration manager";
+              homepage = "https://github.com/azadmolham24-wq/sysdeck";
+              license = licenses.mit;
+              platforms = packageSystems;
+              mainProgram = "sysdeck";
+            };
+          };
         in
         {
-          default = pkgs.mkShell {
+          packages = {
+            default = sysdeck;
+            sysdeck = sysdeck;
+          };
+
+          apps.default = {
+            type = "app";
+            program = "${sysdeck}/bin/sysdeck";
+          };
+
+          devShell.default = pkgs.mkShell {
             nativeBuildInputs = with pkgs; [
               pkg-config
               gobject-introspection
@@ -55,6 +131,14 @@
               export WEBKIT_DISABLE_DMABUF_RENDERER=1
             '';
           };
-        });
+        };
+    in
+    {
+      devShells = forAllSystems (system: {
+        default = (perSystem system).devShell.default;
+      });
+
+      packages = nixpkgs.lib.genAttrs packageSystems (system: (perSystem system).packages);
+      apps = nixpkgs.lib.genAttrs packageSystems (system: (perSystem system).apps);
     };
 }
