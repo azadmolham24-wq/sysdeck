@@ -97,9 +97,14 @@ export function TerminalPanel({ open, cwd, onToggleCollapse }: TerminalPanelProp
     [],
   );
 
-  /** Creates the xterm instance for a session once its container is mounted. */
+  /**
+   * Creates the xterm instance for a session once its container is mounted.
+   *
+   * This also runs while the panel is collapsed: the container stays mounted
+   * (hidden with CSS) so collapsing and expanding never destroys the terminal
+   * or drops output that arrives in between.
+   */
   useEffect(() => {
-    if (!open) return;
     for (const session of sessions) {
       if (handlesRef.current.has(session.id)) continue;
       const host = hostsRef.current.get(session.id);
@@ -136,7 +141,7 @@ export function TerminalPanel({ open, cwd, onToggleCollapse }: TerminalPanelProp
         rows: term.rows,
       }).catch(() => {});
     }
-    // `open` participates so a session created while collapsed attaches its terminal on expand.
+    // `open` participates so expanding retries the initial fit calculation.
   }, [sessions, open]);
 
   /** Streams PTY output into the matching terminal, and marks exited sessions. */
@@ -330,8 +335,7 @@ export function TerminalPanel({ open, cwd, onToggleCollapse }: TerminalPanelProp
         </div>
       </div>
 
-      {open && (
-        <div className="terminal-body terminal-body-live">
+      <div className="terminal-body terminal-body-live">
           {error && (
             <div className="terminal-error" role="alert">
               <span>{error}</span>
@@ -381,7 +385,7 @@ export function TerminalPanel({ open, cwd, onToggleCollapse }: TerminalPanelProp
             </div>
           )}
         </div>
-      )}
+
     </div>
   );
 }

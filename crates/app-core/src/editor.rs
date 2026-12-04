@@ -513,4 +513,26 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn saves_mixed_line_endings_as_uniform_lf() {
+        // The editor normalizes mixed endings to LF in memory (with a warning);
+        // saving a Mixed buffer must therefore write LF, never a mix.
+        let root = temp_dir("mixed-le");
+        let file_path = root.join("mixed.conf");
+        let store = temp_store(&root);
+
+        save_file(
+            &file_path,
+            "a\r\nb\nc\r\n",
+            TextEncoding::Utf8,
+            LineEnding::Mixed,
+            &store,
+        )
+        .expect("save mixed line endings");
+
+        assert_eq!(fs::read(&file_path).unwrap(), b"a\nb\nc\n");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

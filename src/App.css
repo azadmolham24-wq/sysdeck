@@ -814,6 +814,15 @@ body,
   color: var(--text-secondary);
 }
 
+/*
+ * The terminal body stays mounted while collapsed so xterm keeps its buffer and
+ * scrollback. Hiding it here (instead of unmounting) also keeps output that
+ * arrives while collapsed.
+ */
+.terminal-panel.collapsed .terminal-body {
+  display: none;
+}
+
 .terminal-prompt {
   color: var(--ok);
 }

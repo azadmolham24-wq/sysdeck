@@ -436,4 +436,57 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn load_future_version_settings_falls_back_without_overwriting() {
+        let root = temp_root("future");
+        let paths = AppPaths::from_xdg_bases(
+            root.join("cfg"),
+            root.join("data"),
+            root.join("state"),
+        );
+        paths.ensure_dirs().expect("ensure_dirs");
+        let raw = r#"{ "version": 99, "theme": "from-the-future" }"#;
+        fs::write(&paths.settings_file, raw).expect("write future settings");
+
+        let result = paths.load_settings();
+
+        assert_eq!(result.status, SettingsStatus::FutureVersionFallback);
+        assert_eq!(result.settings, AppSettings::default());
+        assert!(result
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("newer than supported")));
+        assert_eq!(
+            fs::read_to_string(&paths.settings_file).expect("read raw"),
+            raw,
+            "a newer file must never be rewritten by an older app"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_settings_with_an_invalid_version_field_falls_back() {
+        let root = temp_root("bad-version");
+        let paths = AppPaths::from_xdg_bases(
+            root.join("cfg"),
+            root.join("data"),
+            root.join("state"),
+        );
+        paths.ensure_dirs().expect("ensure_dirs");
+        fs::write(&paths.settings_file, r#"{ "version": "one" }"#)
+            .expect("write invalid version");
+
+        let result = paths.load_settings();
+
+        assert_eq!(result.status, SettingsStatus::CorruptFallback);
+        assert_eq!(result.settings, AppSettings::default());
+        assert!(result
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("invalid version")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

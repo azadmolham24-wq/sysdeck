@@ -20,6 +20,7 @@ import {
   ScopeBadge,
 } from "./Explain";
 import { explainError } from "./explanations";
+import { findUnsavedTabForPath, isTabDirty } from "./tabState";
 import "./App.css";
 
 type NavSection =
@@ -165,10 +166,6 @@ function parseIpcError(err: unknown): BannerError {
     };
   }
   return { code: null, message: String(err) };
-}
-
-function isTabDirty(tab: OpenFileTab): boolean {
-  return tab.path === null ? tab.content.length > 0 : tab.content !== tab.savedContent;
 }
 
 function formatEncodingLabel(enc: TextEncoding): string {
@@ -362,6 +359,17 @@ export function App() {
         return false;
       }
 
+      const conflict = findUnsavedTabForPath(openTabs, tab.id, trimmed);
+      if (conflict) {
+        setErrorBanner({
+          code: null,
+          message: `${trimmed} is already open in the tab "${conflict.name}" with unsaved edits.`,
+          context:
+            "Nothing was saved. Save or close that tab first, otherwise this write would discard its unsaved edits.",
+        });
+        return false;
+      }
+
       const contentSnapshot = tab.content;
       setSavingTabId(tab.id);
       setErrorBanner(null);
@@ -423,7 +431,7 @@ export function App() {
         setSavingTabId(null);
       }
     },
-    [inTauri, currentDir, browseDirectory],
+    [inTauri, currentDir, browseDirectory, openTabs],
   );
 
   const handleSaveActive = useCallback(() => {
@@ -530,6 +538,11 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // The terminal needs its own keys: Ctrl+S is XOFF there, and Ctrl+F/H
+      // must reach the shell instead of opening the editor's find bar.
+      const target = e.target as Element | null;
+      if (target?.closest?.(".terminal-shell")) return;
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         if (!activeFile) return;

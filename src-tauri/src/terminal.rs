@@ -473,6 +473,16 @@ mod tests {
         assert!(text.contains('A'));
     }
 
+    #[test]
+    fn utf8_decoder_flushes_an_incomplete_tail_at_end_of_stream() {
+        let mut decoder = Utf8StreamDecoder::default();
+        // A multibyte character cut off by end-of-stream is replaced, not lost
+        // silently and not carried past the session's last chunk.
+        assert_eq!(decoder.push(&[0x61, 0xC3]), "a");
+        assert_eq!(decoder.flush(), "\u{FFFD}");
+        assert_eq!(decoder.flush(), "", "flush must be idempotent once empty");
+    }
+
     fn read_until(
         rx: &std::sync::mpsc::Receiver<String>,
         needle: &str,

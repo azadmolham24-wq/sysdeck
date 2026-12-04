@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use app_core::{
     decode_for_diff_preview, list_directory as core_list_directory, read_file_for_editor,
@@ -72,6 +72,17 @@ pub fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Resul
     state.paths.save_settings(&settings)
 }
 
+/// Validates a user-facing path without altering a real filesystem name.
+///
+/// Paths are used exactly as given: leading and trailing spaces are legal
+/// filename characters, so trimming them would make such files unreachable.
+fn path_from_input(raw: &str) -> Result<PathBuf, AppError> {
+    if raw.trim().is_empty() {
+        return Err(AppError::InvalidInput("path must not be empty".to_string()));
+    }
+    Ok(PathBuf::from(raw))
+}
+
 /// Returns the default starting directory (`$HOME` or `/`) for the file explorer.
 #[tauri::command]
 pub fn get_initial_browse_dir() -> PathBuf {
@@ -84,21 +95,13 @@ pub fn get_initial_browse_dir() -> PathBuf {
 /// Lists a directory read-only with metadata, symlink status, and huge-dir truncation.
 #[tauri::command]
 pub fn list_directory(path: String, limit: Option<usize>) -> Result<DirectoryListing, AppError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("path must not be empty".to_string()));
-    }
-    core_list_directory(Path::new(trimmed), limit)
+    core_list_directory(&path_from_input(&path)?, limit)
 }
 
 /// Reads a UTF-8 file read-only for display in the editor workspace.
 #[tauri::command]
 pub fn read_file_content(path: String) -> Result<FileContent, AppError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("path must not be empty".to_string()));
-    }
-    read_file_for_editor(Path::new(trimmed))
+    read_file_for_editor(&path_from_input(&path)?)
 }
 
 /// Starts an interactive shell session in `cwd` (or `HOME`). Sends no commands by itself.
@@ -154,13 +157,10 @@ pub fn save_file_content(
     encoding: Option<TextEncoding>,
     line_ending: Option<LineEnding>,
 ) -> Result<SaveFileResult, AppError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("path must not be empty".to_string()));
-    }
+    let target = path_from_input(&path)?;
     let store = BackupStore::new(&state.paths.backups_dir);
     core_save_file(
-        Path::new(trimmed),
+        &target,
         &content,
         encoding.unwrap_or(TextEncoding::Utf8),
         line_ending.unwrap_or(LineEnding::Lf),
@@ -189,13 +189,9 @@ pub fn restore_backup(
 /// Read-only: nothing is written, applied, or reverted.
 #[tauri::command]
 pub fn diff_editor_buffer(path: String, content: String) -> Result<DiffPreview, AppError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("path must not be empty".to_string()));
-    }
-    let target = Path::new(trimmed);
+    let target = path_from_input(&path)?;
 
-    let base = match read_file_for_editor(target) {
+    let base = match read_file_for_editor(&target) {
         Ok(loaded) => DiffSide::new("Saved file on disk", loaded.content, loaded.warnings),
         Err(AppError::NotFound(_)) => DiffSide::new(
             "Not saved yet (empty)",
@@ -206,7 +202,7 @@ pub fn diff_editor_buffer(path: String, content: String) -> Result<DiffPreview, 
     };
 
     Ok(DiffPreview::new(
-        target.to_path_buf(),
+        target,
         base,
         DiffSide::new("Unsaved editor buffer", content, Vec::new()),
     ))
@@ -340,15 +336,39 @@ pub async fn test_configuration(
     let inputs = files
         .into_iter()
         .map(|file| {
-            let path = file.path.trim();
-            if path.is_empty() {
-                return Err(AppError::InvalidInput(
-                    "path must not be empty".to_string(),
-                ));
-            }
+            let path = path_from_input(&file.path)?;
             Ok(TestConfigInput::new(path, file.content))
         })
         .collect::<Result<Vec<_>, AppError>>()?;
 
     test_configurations(state.registry.validators(), &inputs).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_input_keeps_exact_names_including_spaces() {
+        // A trailing or leading space is a valid filename character; trimming it
+        // would silently point at a different file.
+        for raw in [
+            "/home/user/notes.txt ",
+            " /tmp/leading-space",
+            "relative/name.conf",
+        ] {
+            assert_eq!(
+                path_from_input(raw).expect("valid path"),
+                PathBuf::from(raw)
+            );
+        }
+    }
+
+    #[test]
+    fn path_input_rejects_empty_and_whitespace_only_values() {
+        for raw in ["", "   ", "\t\n"] {
+            let err = path_from_input(raw).expect_err("blank path must be rejected");
+            assert_eq!(err.code(), "INVALID_INPUT", "input {raw:?}");
+        }
+    }
 }
