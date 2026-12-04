@@ -11,6 +11,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { BackupPanel } from "./BackupPanel";
 import { ChangesPanel } from "./ChangesPanel";
 import { TestReportPanel, type TestReport } from "./TestReportPanel";
+import { NixosPanel } from "./NixosPanel";
 import "./App.css";
 
 type NavSection =
@@ -891,6 +892,11 @@ export function App() {
               activeDirty={activeFile ? isTabDirty(activeFile) : false}
               activeContent={activeFile?.content ?? null}
               onRestored={handleRestored}
+              onClose={() => setActiveNav("explorer")}
+            />
+          ) : activeNav === "nixos" ? (
+            <NixosPanel
+              inTauri={inTauri}
               onClose={() => setActiveNav("explorer")}
             />
           ) : activeNav === "changes" ? (

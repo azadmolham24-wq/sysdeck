@@ -7,13 +7,15 @@ use app_core::{AppPaths, BasicTextValidator, IntegrationRegistry};
 use tauri::Manager;
 use desktop_hyprland::{HyprlandConfigValidator, HyprlandDesktop};
 use distro_nixos::{
-    NixConfigValidator, NixFlakeCheckValidator, NixosDistro,
+    LiveNixosHost, NixConfigValidator, NixFlakeCheckValidator, NixosDistro, NixosOperations,
 };
 
 /// Shared Tauri application state holding the integration registry and XDG paths.
 pub struct AppState {
     pub registry: IntegrationRegistry,
     pub paths: AppPaths,
+    /// Generations and confirmed switch/rollback operations.
+    pub nixos: NixosOperations,
 }
 
 /// Builds the default [`IntegrationRegistry`] wired with V1 NixOS + Hyprland integrations.
@@ -35,6 +37,7 @@ pub fn run() {
     let state = AppState {
         registry: build_registry(),
         paths,
+        nixos: NixosOperations::new(Arc::new(LiveNixosHost)),
     };
 
     let app = tauri::Builder::default()
@@ -54,6 +57,10 @@ pub fn run() {
             commands::diff_editor_buffer,
             commands::diff_with_backup,
             commands::test_configuration,
+            commands::list_nixos_configs,
+            commands::list_nixos_generations,
+            commands::prepare_nixos_operation,
+            commands::confirm_nixos_operation,
             commands::create_terminal_session,
             commands::write_terminal,
             commands::resize_terminal,

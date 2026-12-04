@@ -4,11 +4,14 @@ use app_core::{
     decode_for_diff_preview, list_directory as core_list_directory, read_file_for_editor,
     save_file as core_save_file, test_configurations, AppError, AppPaths, AppSettings,
     BackupSnapshot, BackupStore, DesktopInfo, DiffPreview, DiffSide, DirectoryListing,
-    DistroInfo, FileContent, LineEnding, RestoreResult, SaveFileResult, SettingsLoadResult,
-    TestConfigInput, TestReport, TextEncoding,
+    DistroInfo, FileContent, GenerationInfo, LineEnding, RestoreResult, SaveFileResult,
+    SettingsLoadResult, TestConfigInput, TestReport, TextEncoding,
+};
+use distro_nixos::{
+    NixConfigRoot, OperationRun, PendingOperation, SystemOperation,
 };
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::terminal::{TerminalManager, TerminalSessionInfo};
 use crate::AppState;
@@ -243,6 +246,57 @@ pub fn diff_with_backup(
     };
 
     Ok(DiffPreview::new(snapshot.original_path.clone(), base, compare))
+}
+
+/// Lists discovered NixOS/Home Manager configuration roots so the UI can offer
+/// a switch target instead of guessing one.
+#[tauri::command]
+pub fn list_nixos_configs(state: State<'_, AppState>) -> Vec<NixConfigRoot> {
+    state.nixos.config_roots()
+}
+
+/// Lists NixOS system generations with `nix-env --list-generations`.
+///
+/// Read-only: nothing is activated, switched, or elevated.
+#[tauri::command]
+pub fn list_nixos_generations(
+    state: State<'_, AppState>,
+) -> Result<Vec<GenerationInfo>, AppError> {
+    state.nixos.list_generations()
+}
+
+/// Previews a switch or rollback and returns the exact command, pending
+/// confirmation. Never executes anything.
+#[tauri::command]
+pub fn prepare_nixos_operation(
+    state: State<'_, AppState>,
+    operation: SystemOperation,
+) -> Result<PendingOperation, AppError> {
+    state.nixos.prepare(operation)
+}
+
+/// Runs exactly the command shown by a previous `prepare_nixos_operation`.
+///
+/// Destructive and privileged: the UI calls this only from the explicit
+/// confirmation dialog. The operation is consumed, so it cannot run twice. This
+/// blocks for the whole `nixos-rebuild switch`, so it runs off the UI thread.
+#[tauri::command]
+pub async fn confirm_nixos_operation(
+    app: tauri::AppHandle,
+    pending_id: String,
+) -> Result<OperationRun, AppError> {
+    let pending_id = pending_id.trim().to_string();
+    if pending_id.is_empty() {
+        return Err(AppError::InvalidInput(
+            "pending operation id must not be empty".to_string(),
+        ));
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().nixos.confirm(&pending_id)
+    })
+    .await
+    .map_err(|err| AppError::Integration(format!("operation task failed: {err}")))?
 }
 
 /// One file to test, as sent by the UI.

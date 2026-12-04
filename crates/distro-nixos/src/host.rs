@@ -10,12 +10,14 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use app_core::AppError;
+use serde::Serialize;
 
 /// Captured result of an external command.
 ///
 /// Non-zero exit statuses are not errors: the caller decides what they mean.
 /// Only a command that could not be started at all produces an [`AppError`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommandOutput {
     pub program: String,
     pub args: Vec<String>,

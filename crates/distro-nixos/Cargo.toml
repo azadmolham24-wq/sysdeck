@@ -9,6 +9,8 @@ description = "NixOS detection, configuration discovery, validators, and non-act
 [dependencies]
 app-core = { path = "../app-core" }
 async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

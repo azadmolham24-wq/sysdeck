@@ -1,15 +1,18 @@
-//! Non-activating NixOS build/check command previews.
+//! NixOS command previews.
 //!
 //! - `dry-build` shows what NixOS would build.
 //! - `build` builds the configuration into `./result` without activating it,
 //!   adding it to the bootloader, or switching generations.
-//!
-//! `switch` is previewed for completeness but is never executed by the first
-//! half of the integration; activation is deliberately left to a later phase.
+//! - `switch` and `--rollback` are system-mutating: their preview literally
+//!   includes `sudo -n`, so the confirmation dialog shows the escalation and
+//!   the exact command. Nothing runs until the operation is explicitly
+//!   confirmed through [`crate::operations::NixosOperations::confirm`].
 
 use std::path::{Path, PathBuf};
 
 use app_core::{AppError, CommandPreview, DistroAction};
+
+use crate::operations::SystemOperation;
 
 use crate::discover::{root_for_path, NixConfigLayout, NixConfigRoot};
 use crate::host::NixosHost;
@@ -60,52 +63,103 @@ fn selector(host: &dyn NixosHost, target: &Path) -> Result<(Vec<String>, PathBuf
     Ok((args, root.root.path.clone()))
 }
 
+/// Wraps a `nixos-rebuild` invocation in the user's normal `sudo` escalation.
+///
+/// The preview is the exact command that will run, `sudo -n` included, so the
+/// confirmation dialog shows the escalation instead of hiding it.
+fn elevated(
+    subcommand: &str,
+    selector_args: Vec<String>,
+    description: String,
+    working_dir: Option<PathBuf>,
+) -> CommandPreview {
+    let mut args = vec![
+        "-n".to_string(),
+        "nixos-rebuild".to_string(),
+        subcommand.to_string(),
+    ];
+    args.extend(selector_args);
+
+    CommandPreview {
+        command: "sudo".to_string(),
+        args,
+        requires_elevation: true,
+        description,
+        working_dir,
+    }
+}
+
+/// Preview for a system-mutating operation; never executed by this function.
+pub fn operation_preview(
+    host: &dyn NixosHost,
+    operation: &SystemOperation,
+) -> Result<CommandPreview, AppError> {
+    match operation {
+        SystemOperation::Switch { target } => {
+            let (selector_args, working_dir) = selector(host, target)?;
+            Ok(elevated(
+                "switch",
+                selector_args,
+                format!(
+                    "Activate the NixOS configuration from {} (creates a new generation, switches the running system, and makes it the default boot entry)",
+                    target.display()
+                ),
+                Some(working_dir),
+            ))
+        }
+        SystemOperation::Rollback => Ok(elevated(
+            "switch",
+            vec!["--rollback".to_string()],
+            "Switch the running system back to the previous NixOS generation (nixos-rebuild switch --rollback)"
+                .to_string(),
+            None,
+        )),
+    }
+}
+
 /// Produces the two-phase preview for a NixOS action.
 pub fn preview_for(
     host: &dyn NixosHost,
     action: DistroAction,
 ) -> Result<CommandPreview, AppError> {
-    let (target, subcommand, requires_elevation, description) = match action {
-        DistroAction::DryCheck { target } => (
-            target.clone(),
-            "dry-build",
-            false,
-            format!(
-                "Show what NixOS would build from {} without activating it",
-                target.display()
-            ),
-        ),
-        DistroAction::Build { target } => (
-            target.clone(),
-            "build",
-            false,
-            format!(
-                "Build the NixOS configuration from {} without activating or switching",
-                target.display()
-            ),
-        ),
-        DistroAction::Switch { target } => (
-            target.clone(),
-            "switch",
-            true,
-            format!(
-                "Switch the NixOS configuration from {} (activates it and changes the default boot generation)",
-                target.display()
-            ),
-        ),
-    };
+    match action {
+        DistroAction::DryCheck { target } => {
+            let (selector_args, working_dir) = selector(host, &target)?;
+            Ok(CommandPreview {
+                command: "nixos-rebuild".to_string(),
+                args: prefixed("dry-build", selector_args),
+                requires_elevation: false,
+                description: format!(
+                    "Show what NixOS would build from {} without activating it",
+                    target.display()
+                ),
+                working_dir: Some(working_dir),
+            })
+        }
+        DistroAction::Build { target } => {
+            let (selector_args, working_dir) = selector(host, &target)?;
+            Ok(CommandPreview {
+                command: "nixos-rebuild".to_string(),
+                args: prefixed("build", selector_args),
+                requires_elevation: false,
+                description: format!(
+                    "Build the NixOS configuration from {} without activating or switching",
+                    target.display()
+                ),
+                working_dir: Some(working_dir),
+            })
+        }
+        DistroAction::Switch { target } => {
+            operation_preview(host, &SystemOperation::Switch { target })
+        }
+    }
+}
 
-    let (selector_args, working_dir) = selector(host, &target)?;
-    let mut args = vec![subcommand.to_string()];
-    args.extend(selector_args);
-
-    Ok(CommandPreview {
-        command: "nixos-rebuild".to_string(),
-        args,
-        requires_elevation,
-        description,
-        working_dir: Some(working_dir),
-    })
+fn prefixed(subcommand: &str, mut args: Vec<String>) -> Vec<String> {
+    let mut all = Vec::with_capacity(args.len() + 1);
+    all.push(subcommand.to_string());
+    all.append(&mut args);
+    all
 }
 
 #[cfg(test)]
@@ -200,7 +254,17 @@ mod tests {
         )
         .expect("switch preview");
 
-        assert_eq!(preview.args, vec!["switch", "--flake", "/etc/nixos"]);
+        assert_eq!(preview.command, "sudo");
+        assert_eq!(
+            preview.args,
+            vec![
+                "-n",
+                "nixos-rebuild",
+                "switch",
+                "--flake",
+                "/etc/nixos"
+            ]
+        );
         assert!(preview.requires_elevation);
     }
 

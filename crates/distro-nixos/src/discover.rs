@@ -10,11 +10,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use app_core::ConfigRoot;
+use serde::Serialize;
 
 use crate::host::NixosHost;
 
 /// Recognized layout of a NixOS/Home Manager configuration root.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum NixConfigLayout {
     /// Only a traditional entry point (e.g. `configuration.nix`, `home.nix`).
     Traditional,
@@ -25,7 +27,8 @@ pub enum NixConfigLayout {
 }
 
 /// A recognized entry point inside a configuration root.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NixConfigEntry {
     /// File name relative to the root (`flake.nix`, `configuration.nix`, `home.nix`).
     pub file_name: String,
@@ -33,7 +36,8 @@ pub struct NixConfigEntry {
 }
 
 /// A discovered configuration root with its layout and entry points.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NixConfigRoot {
     pub root: ConfigRoot,
     pub layout: NixConfigLayout,

@@ -11,12 +11,16 @@
 //!   `nix flake check --no-build` with the shared testing framework.
 //! - **Builds** run `nixos-rebuild build`/`dry-build`, which never activate,
 //!   never change the boot default, and never switch generations.
-//!
-//! Nothing here saves, applies, reloads, switches, or elevates on its own.
+//! - **Generation listing** runs `nixos-rebuild list-generations --json`
+//!   (read-only, works unprivileged).
+//! - **Switch/rollback** are prepared with their exact `sudo -n` command and
+//!   run only after explicit confirmation through
+//!   [`NixosOperations::confirm`]; nothing here is automatic or silent.
 
 mod actions;
 mod discover;
 mod host;
+mod operations;
 mod validate;
 
 #[cfg(test)]
@@ -36,6 +40,10 @@ pub use discover::{
     discover_config_roots, root_for_path, NixConfigEntry, NixConfigLayout, NixConfigRoot,
 };
 pub use host::{CommandOutput, LiveNixosHost, NixosHost};
+pub use operations::{
+    list_generations, parse_generations, HostExecutor, NixosOperations, OperationRun,
+    PendingOperation, SystemExecutor, SystemOperation, SYSTEM_PROFILE,
+};
 pub use validate::{NixConfigValidator, NixFlakeCheckValidator};
 
 /// Full output of a non-activating NixOS build.
@@ -161,9 +169,9 @@ impl DistroIntegration for NixosDistro {
         self::preview_for(self.host.as_ref(), action)
     }
 
-    /// Generations are listed in a later phase; this never switches anything.
+    /// Lists system generations read-only; never switches or elevates.
     async fn list_generations(&self) -> Result<Vec<GenerationInfo>, AppError> {
-        Ok(Vec::new())
+        operations::list_generations(self.host.as_ref())
     }
 }
 
@@ -290,6 +298,26 @@ mod tests {
             .args
             .iter()
             .any(|arg| arg == "switch" || arg == "boot"));
+    }
+
+    #[tokio::test]
+    async fn preparing_a_switch_never_runs_a_command() {
+        let host = Arc::new(nixos_host());
+        let distro = NixosDistro::with_host(host.clone());
+
+        let preview = distro
+            .prepare_action(DistroAction::Switch {
+                target: std::path::PathBuf::from("/etc/nixos"),
+            })
+            .await
+            .expect("switch preview");
+
+        assert_eq!(preview.command, "sudo");
+        assert!(preview.requires_elevation);
+        assert!(
+            host.runs().is_empty(),
+            "a preview must never execute the operation"
+        );
     }
 
     #[tokio::test]
