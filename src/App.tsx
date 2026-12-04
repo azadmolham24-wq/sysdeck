@@ -13,6 +13,13 @@ import { ChangesPanel } from "./ChangesPanel";
 import { TestReportPanel, type TestReport } from "./TestReportPanel";
 import { NixosPanel } from "./NixosPanel";
 import { HyprlandPanel } from "./HyprlandPanel";
+import {
+  AdvancedDetails,
+  ConceptHelp,
+  ErrorNotice,
+  ScopeBadge,
+} from "./Explain";
+import { explainError } from "./explanations";
 import "./App.css";
 
 type NavSection =
@@ -142,7 +149,14 @@ function kindBadge(kind: EntryKind): string {
   }
 }
 
-function parseIpcError(err: unknown): { code: string | null; message: string } {
+interface BannerError {
+  code: string | null;
+  message: string;
+  /** Plain-language context about what did or did not happen. */
+  context?: string;
+}
+
+function parseIpcError(err: unknown): BannerError {
   if (typeof err === "object" && err !== null) {
     const obj = err as { code?: unknown; message?: unknown };
     return {
@@ -222,9 +236,12 @@ export function App() {
   const [testReport, setTestReport] = useState<TestReport | null>(null);
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<BannerError | null>(null);
 
   const activeFile = openTabs.find((t) => t.id === activeTabId) ?? null;
+  const permissionExplanation = permissionPrompt
+    ? explainError("PERMISSION_DENIED", permissionPrompt.message)
+    : null;
 
   const browseDirectory = useCallback(
     async (targetPath: string) => {
@@ -240,7 +257,11 @@ export function App() {
         setCurrentDir(res.path);
         setPathInput(res.path);
       } catch (err) {
-        setErrorBanner(parseIpcError(err).message);
+        setErrorBanner({
+          ...parseIpcError(err),
+          context:
+            "The folder could not be opened. Browsing never changes files, so nothing was modified.",
+        });
       } finally {
         setDirLoading(false);
       }
@@ -279,7 +300,11 @@ export function App() {
         );
         setActiveTabId(newTab.id);
       } catch (err) {
-        setErrorBanner(parseIpcError(err).message);
+        setErrorBanner({
+          ...parseIpcError(err),
+          context:
+            "The file could not be opened. Opening a file only reads it, so nothing was modified.",
+        });
       }
     },
     [inTauri, openTabs],
@@ -320,12 +345,20 @@ export function App() {
   const performSave = useCallback(
     async (tab: OpenFileTab, targetPath: string): Promise<boolean> => {
       if (!inTauri) {
-        setErrorBanner("Saving requires running inside the SysDeck Tauri app.");
+        setErrorBanner({
+          code: null,
+          message: "Saving needs the SysDeck desktop app.",
+          context: "Nothing was saved; the browser preview cannot write files.",
+        });
         return false;
       }
       const trimmed = targetPath.trim();
       if (!trimmed) {
-        setErrorBanner("Save path must not be empty.");
+        setErrorBanner({
+          code: null,
+          message: "No save location was given.",
+          context: "Nothing was saved; your edits are still in the tab.",
+        });
         return false;
       }
 
@@ -379,9 +412,11 @@ export function App() {
             message: parsed.message,
           });
         } else {
-          setErrorBanner(
-            `Failed to save ${trimmed}: ${parsed.message}. Your unsaved edits are still in the tab.`,
-          );
+          setErrorBanner({
+            code: parsed.code,
+            message: parsed.message,
+            context: `${trimmed} was not saved. Your unsaved edits are still in the tab.`,
+          });
         }
         return false;
       } finally {
@@ -445,7 +480,13 @@ export function App() {
       .then((dir) => {
         void browseDirectory(dir);
       })
-      .catch((err) => setErrorBanner(parseIpcError(err).message));
+      .catch((err) =>
+        setErrorBanner({
+          ...parseIpcError(err),
+          context:
+            "The starting folder could not be opened. Empty or unreadable folders are not an error in your files.",
+        }),
+      );
   }, [inTauri, browseDirectory]);
 
   useEffect(() => {
@@ -567,7 +608,11 @@ export function App() {
   const handleTestConfiguration = useCallback(async () => {
     if (!activeFile) return;
     if (!inTauri) {
-      setErrorBanner("Testing requires running inside the SysDeck Tauri app.");
+      setErrorBanner({
+        code: null,
+        message: "Configuration tests need the SysDeck desktop app.",
+        context: "Nothing was run and no file was changed.",
+      });
       return;
     }
     const path = activeFile.path ?? activeFile.name;
@@ -579,9 +624,10 @@ export function App() {
       });
       setTestReport(report);
     } catch (err) {
-      setErrorBanner(
-        `Could not test ${path}: ${parseIpcError(err).message}`,
-      );
+      setErrorBanner({
+        ...parseIpcError(err),
+        context: `The configuration test for ${path} could not run. Testing only reads the open tab, so no file was changed.`,
+      });
     } finally {
       setTesting(false);
     }
@@ -629,7 +675,13 @@ export function App() {
           );
           setNotice(`Restored ${restoredPath} from backup.`);
         })
-        .catch((err) => setErrorBanner(parseIpcError(err).message));
+        .catch((err) =>
+          setErrorBanner({
+            ...parseIpcError(err),
+            context:
+              "The restored file could not be reopened in the editor. The restore result itself is unchanged.",
+          }),
+        );
     },
     [openTabs],
   );
@@ -707,17 +759,12 @@ export function App() {
       )}
 
       {errorBanner && (
-        <div className="error-bar">
-          <span>{errorBanner}</span>
-          <button
-            type="button"
-            className="notice-dismiss"
-            onClick={() => setErrorBanner(null)}
-            aria-label="Dismiss error"
-          >
-            ×
-          </button>
-        </div>
+        <ErrorNotice
+          code={errorBanner.code}
+          message={errorBanner.message}
+          context={errorBanner.context}
+          onDismiss={() => setErrorBanner(null)}
+        />
       )}
 
       <div className="workspace-body">
@@ -836,9 +883,14 @@ export function App() {
                       className={`tree-item ${isActive ? "active" : ""} ${isBroken ? "broken" : ""}`}
                       onClick={() => {
                         if (isBroken || !entry.readable) {
-                          setErrorBanner(
-                            entry.error ?? `Cannot open ${entry.name}`,
-                          );
+                          setErrorBanner({
+                            code: null,
+                            message:
+                              entry.error ??
+                              `${entry.name} cannot be opened.`,
+                            context:
+                              "The entry is broken or unreadable. Browsing never changes files, so nothing was modified.",
+                          });
                           return;
                         }
                         if (entry.isDir) {
@@ -968,6 +1020,8 @@ export function App() {
                   {activeDirty && (
                     <span className="dirty-badge">Unsaved changes</span>
                   )}
+                  <ScopeBadge scope="file" />
+                  <ConceptHelp concept="config-file" />
                 </div>
                 <div className="editor-toolbar-actions">
                   <button
@@ -1177,14 +1231,23 @@ export function App() {
               </form>
             )}
 
-            {activeFile && permissionPrompt?.tabId === activeFile.id && (
+            {activeFile &&
+              permissionPrompt?.tabId === activeFile.id &&
+              permissionExplanation && (
               <div className="permission-prompt" role="alert">
                 <div className="permission-prompt-text">
-                  <strong>Permission required to write file</strong>
+                  <strong>{permissionExplanation.title}</strong>
                   <span>
-                    {permissionPrompt.message} Your edits are still safely kept
-                    in this tab. Choose how to proceed:
+                    {permissionExplanation.plain} Your edits are still here in
+                    this tab and have not been written to disk. SysDeck does not
+                    take administrator rights on its own. Choose how to proceed:
                   </span>
+                  <span>{permissionExplanation.nextStep}</span>
+                  <AdvancedDetails summary="Technical details">
+                    <code className="plain-error-tech">
+                      {permissionExplanation.technical}
+                    </code>
+                  </AdvancedDetails>
                 </div>
                 <div className="permission-prompt-actions">
                   <button

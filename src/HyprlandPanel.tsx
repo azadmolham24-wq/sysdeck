@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AdvancedDetails, ConceptHelp, ErrorNotice, ScopeBadge } from "./Explain";
+import { CHANGE_SCOPES, SECTION_CONCEPTS } from "./explanations";
 
 type HyprlandConfigFormat = "classic" | "lua";
 
@@ -74,11 +76,20 @@ interface HyprlandPanelProps {
   onClose: () => void;
 }
 
-function parseIpcError(err: unknown): string {
-  if (typeof err === "object" && err !== null && "message" in err) {
-    return String((err as { message: unknown }).message);
+interface PanelError {
+  code: string | null;
+  message: string;
+}
+
+function parseIpcError(err: unknown): PanelError {
+  if (typeof err === "object" && err !== null) {
+    const obj = err as { code?: unknown; message?: unknown };
+    return {
+      code: typeof obj.code === "string" ? obj.code : null,
+      message: "message" in obj ? String(obj.message) : String(err),
+    };
   }
-  return String(err);
+  return { code: null, message: String(err) };
 }
 
 function formatBytes(bytes: number): string {
@@ -100,17 +111,22 @@ function formatLabel(format: HyprlandConfigFormat | null): string {
 
 function SectionCard({
   title,
+  section,
   entries,
   emptyLabel,
 }: {
   title: string;
+  section: "keybindings" | "monitors" | "animations" | "windowRules";
   entries: HyprlandEntry[];
   emptyLabel: string;
 }) {
   return (
     <article className="hyprland-card section-card">
       <div className="hyprland-card-head">
-        <strong>{title}</strong>
+        <div className="section-title-group">
+          <strong>{title}</strong>
+          <ConceptHelp concept={SECTION_CONCEPTS[section]} />
+        </div>
         <span className="section-count">{entries.length}</span>
       </div>
       {entries.length === 0 ? (
@@ -137,7 +153,7 @@ function SectionCard({
 export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
   const [status, setStatus] = useState<HyprlandStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PanelError | null>(null);
 
   const load = useCallback(async () => {
     if (!inTauri) {
@@ -149,7 +165,7 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
     try {
       setStatus(await invoke<HyprlandStatus>("get_hyprland_status"));
     } catch (err) {
-      setError(`Could not inspect Hyprland: ${parseIpcError(err)}`);
+      setError(parseIpcError(err));
     } finally {
       setLoading(false);
     }
@@ -169,8 +185,8 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
         <div className="hyprland-title">
           <strong>Hyprland</strong>
           <span className="hyprland-subtitle">
-            Read-only inspection. SysDeck never reloads Hyprland or applies
-            configuration changes.
+            Inspect how your window manager is set up. This screen only reads
+            files: it never reloads Hyprland and never applies changes.
           </span>
         </div>
         <div className="hyprland-actions">
@@ -189,22 +205,18 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
       </div>
 
       {error && (
-        <div className="error-bar" role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className="notice-dismiss"
-            onClick={() => setError(null)}
-            aria-label="Dismiss error"
-          >
-            ×
-          </button>
-        </div>
+        <ErrorNotice
+          code={error.code}
+          message={error.message}
+          context="No files were changed."
+          onDismiss={() => setError(null)}
+        />
       )}
 
       {!inTauri && (
         <div className="explorer-muted">
-          Launch via Tauri to detect Hyprland and inspect its configuration.
+          Launch SysDeck as a desktop app to detect Hyprland and inspect its
+          configuration.
         </div>
       )}
 
@@ -216,20 +228,41 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
         <div className="hyprland-body">
           <article className="hyprland-card">
             <div className="hyprland-card-head">
-              <strong>Detection</strong>
+              <div className="section-title-group">
+                <strong>Detection</strong>
+                <ConceptHelp concept="hyprland" label="What is Hyprland?" />
+              </div>
               <div className="detect-badges">
                 <span
                   className={`status-badge ${detection.installed ? "ok" : "off"}`}
+                  title={
+                    detection.installed
+                      ? "The Hyprland software is present on this computer."
+                      : "The Hyprland software was not found on this computer."
+                  }
                 >
                   {detection.installed ? "installed" : "not installed"}
                 </span>
                 <span
                   className={`status-badge ${detection.running ? "ok" : "off"}`}
+                  title={
+                    detection.running
+                      ? "A Hyprland session is running and answered a status request."
+                      : "No running Hyprland session answered, so live state is unavailable."
+                  }
                 >
                   {detection.running ? "running" : "not running"}
                 </span>
               </div>
             </div>
+
+            <p className="plain-line">
+              {detection.running
+                ? "Hyprland is installed and this session is running it, so the values below describe what is actually in use now."
+                : detection.installed
+                  ? "Hyprland is installed but not running in this session. The config files can still be read and tested; anything that needs a live session is unavailable."
+                  : "Hyprland was not found on this computer. Your config files can still be read and tested if they exist, but nothing can be checked against a running session."}
+            </p>
 
             <dl className="detect-grid">
               <div className="detect-item">
@@ -245,14 +278,23 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
                 </dd>
               </div>
               <div className="detect-item">
-                <dt className="detect-label">Instance signature</dt>
+                <dt className="detect-label">
+                  Instance signature{" "}
+                  <ConceptHelp concept="instance-signature" label="?" />
+                </dt>
                 <dd className="detect-value" title={detection.instanceSignature ?? undefined}>
                   {detection.instanceSignature ?? "—"}
                 </dd>
               </div>
               <div className="detect-item">
                 <dt className="detect-label">Config format</dt>
-                <dd className="detect-value">{formatLabel(config.format)}</dd>
+                <dd className="detect-value">
+                  {formatLabel(config.format)}{" "}
+                  <ConceptHelp
+                    concept={config.format === "lua" ? "lua-config" : "hyprlang"}
+                    label="?"
+                  />
+                </dd>
               </div>
             </dl>
 
@@ -265,7 +307,10 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
 
           <article className="hyprland-card">
             <div className="hyprland-card-head">
-              <strong>Configuration files</strong>
+              <div className="section-title-group">
+                <strong>Configuration files</strong>
+                <ConceptHelp concept="config-file" />
+              </div>
               <span className="hyprland-note">
                 {config.files.length} file
                 {config.files.length === 1 ? "" : "s"} ·{" "}
@@ -280,6 +325,12 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
               </div>
             )}
 
+            <p className="plain-line">
+              Hyprland reads the main config, then every file that config pulls
+              in. All of them are listed here because changing an included file
+              affects Hyprland just as much as changing the main one.
+            </p>
+
             <div className="config-roots">
               {config.roots.map((root) => (
                 <span className="config-root" key={root.id} title={root.path}>
@@ -291,7 +342,11 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
 
             {config.files.length === 0 ? (
               <div className="explorer-muted">
-                No Hyprland config file was found.
+                No Hyprland config file was found. Hyprland may be using its
+                built-in defaults, or the config may live somewhere SysDeck does
+                not search ({config.roots.map((root) => root.path).join(", ") ||
+                  "no locations found"}
+                ).
               </div>
             ) : (
               <ul className="config-file-list">
@@ -311,6 +366,7 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
                       {file.depth === 0 && (
                         <span className="config-file-main-tag">main</span>
                       )}
+                      {file.sourcedFrom && <span className="config-file-main-tag">included</span>}
                       {!file.readable && (
                         <span className="config-file-bad">unreadable</span>
                       )}
@@ -324,7 +380,10 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
                         : file.path}
                     </div>
                     {file.problem && (
-                      <div className="hyprland-warning">{file.problem}</div>
+                      <div className="hyprland-warning">
+                        This file exists but could not be read: {file.problem}.
+                        Its settings are not included in the summary below.
+                      </div>
                     )}
                   </li>
                 ))}
@@ -333,7 +392,12 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
 
             {config.missingSources.length > 0 && (
               <div className="config-problems">
-                <strong>Unresolved includes</strong>
+                <strong>Included files that could not be found</strong>
+                <p className="plain-line">
+                  A config file asks for these files, but they are not at the
+                  expected location. Hyprland will skip them, so any settings
+                  they were supposed to provide are missing.
+                </p>
                 <ul>
                   {config.missingSources.map((missing) => (
                     <li key={`${missing.includedFrom}:${missing.line}:${missing.raw}`}>
@@ -356,21 +420,25 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
           <div className="section-grid">
             <SectionCard
               title="Keybindings"
+              section="keybindings"
               entries={summary.keybindings}
               emptyLabel="No keybindings found in the config files."
             />
             <SectionCard
               title="Monitors"
+              section="monitors"
               entries={summary.monitors}
               emptyLabel="No monitor rules found."
             />
             <SectionCard
               title="Animations"
+              section="animations"
               entries={summary.animations}
               emptyLabel="No animation settings found."
             />
             <SectionCard
               title="Window rules"
+              section="windowRules"
               entries={summary.windowRules}
               emptyLabel="No window or layer rules found."
             />
@@ -382,15 +450,32 @@ export function HyprlandPanel({ inTauri, onClose }: HyprlandPanelProps) {
             </div>
           ))}
 
-          <p className="hyprland-disclaimer">
-            Detection and section recognition are read-only. A valid-looking
-            config has not been applied or reloaded; use your own terminal to run{" "}
-            <code>hyprctl reload</code> after reviewing the files.
-          </p>
+          <article className="hyprland-card">
+            <div className="hyprland-card-head">
+              <div className="section-title-group">
+                <strong>Editing these files</strong>
+                <ScopeBadge scope="file" />
+                <ConceptHelp concept="reload" label="When do changes take effect?" />
+              </div>
+            </div>
+            <p className="plain-line">{CHANGE_SCOPES.file.plain}</p>
+            <p className="plain-line">
+              To apply edits, you reload Hyprland yourself. SysDeck will not run
+              this for you. The exact command is:
+            </p>
+            <AdvancedDetails summary="Show the reload command">
+              <code className="op-command">hyprctl reload</code>
+            </AdvancedDetails>
+            <p className="plain-line">
+              One thing to know: detected problems are about the text of the
+              config, not about whether Hyprland accepted it. A config can pass
+              every check and still fail to load.
+            </p>
+          </article>
         </div>
       ) : (
         <div className="explorer-muted hyprland-body">
-          No Hyprland status was returned.
+          No Hyprland status was returned. Nothing was changed.
         </div>
       )}
     </section>

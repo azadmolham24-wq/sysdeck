@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { DiffPreview, DiffView } from "./DiffView";
+import { ConceptHelp, DangerNotice, ErrorNotice, ScopeBadge } from "./Explain";
 
 interface BackupSnapshot {
   id: string;
@@ -57,11 +58,21 @@ function formatMode(mode: number | null): string {
   return `0o${(mode & 0o7777).toString(8).padStart(3, "0")}`;
 }
 
-function parseIpcError(err: unknown): string {
-  if (typeof err === "object" && err !== null && "message" in err) {
-    return String((err as { message: unknown }).message);
+interface PanelError {
+  code: string | null;
+  message: string;
+  context?: string;
+}
+
+function parseIpcError(err: unknown): PanelError {
+  if (typeof err === "object" && err !== null) {
+    const obj = err as { code?: unknown; message?: unknown };
+    return {
+      code: typeof obj.code === "string" ? obj.code : null,
+      message: "message" in obj ? String(obj.message) : String(err),
+    };
   }
-  return String(err);
+  return { code: null, message: String(err) };
 }
 
 export function BackupPanel({
@@ -74,7 +85,7 @@ export function BackupPanel({
   const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [backupsDir, setBackupsDir] = useState("");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PanelError | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
@@ -93,7 +104,10 @@ export function BackupPanel({
       setBackups(list);
       setBackupsDir(paths.backupsDir);
     } catch (err) {
-      setError(parseIpcError(err));
+      setError({
+        ...parseIpcError(err),
+        context: "No backups could be listed. No files were changed.",
+      });
     } finally {
       setLoading(false);
     }
@@ -124,7 +138,11 @@ export function BackupPanel({
         setPreview(result);
         setPreviewId(snapshot.id);
       } catch (err) {
-        setError(`Preview failed: ${parseIpcError(err)}`);
+        setError({
+          ...parseIpcError(err),
+          context:
+            "The comparison could not be built. Nothing was restored or changed on disk.",
+        });
       } finally {
         setPreviewLoadingId(null);
       }
@@ -142,19 +160,25 @@ export function BackupPanel({
           id: snapshot.id,
         });
         const safety = result.safetyBackup
-          ? ` A safety backup of the previous contents was created (${result.safetyBackup.id}).`
-          : "";
+          ? ` The file that was there before this restore is saved as safety backup ${result.safetyBackup.id}.`
+          : " No safety backup of the previous contents was reported, so this overwrite may not be reversible.";
         const permissionNote = result.permissionsRestored
           ? ""
-          : " Recorded permissions could not be applied.";
-        setStatus(`Restored ${result.path}.${safety}${permissionNote}`);
+          : " The recorded file permissions could not be applied, so other users may not be able to read or change the file as before.";
+        setStatus(
+          `Restored ${result.path}. The file on disk now matches this snapshot.${safety}${permissionNote}`,
+        );
         setConfirmId(null);
         setPreviewId(null);
         setPreview(null);
         await loadBackups();
         onRestored(result.path);
       } catch (err) {
-        setError(`Restore failed: ${parseIpcError(err)}`);
+        setError({
+          ...parseIpcError(err),
+          context:
+            "Nothing was restored by this attempt. Check the real message below before retrying.",
+        });
       } finally {
         setRestoringId(null);
       }
@@ -166,7 +190,10 @@ export function BackupPanel({
     <section className="editor-area backup-area" aria-label="Configuration Backups">
       <div className="backup-header">
         <div className="backup-title">
-          <strong>Configuration Backups</strong>
+          <div className="section-title-group">
+            <strong>Configuration Backups</strong>
+            <ConceptHelp concept="backup-snapshot" />
+          </div>
           <span className="backup-subtitle" title={backupsDir}>
             {backupsDir || "Resolving backup directory..."}
           </span>
@@ -187,17 +214,12 @@ export function BackupPanel({
       </div>
 
       {error && (
-        <div className="error-bar" role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className="notice-dismiss"
-            onClick={() => setError(null)}
-            aria-label="Dismiss error"
-          >
-            ×
-          </button>
-        </div>
+        <ErrorNotice
+          code={error.code}
+          message={error.message}
+          context={error.context}
+          onDismiss={() => setError(null)}
+        />
       )}
 
       {status && (
@@ -220,7 +242,8 @@ export function BackupPanel({
         ) : backups.length === 0 ? (
           <div className="explorer-muted">
             No backups yet. A verified snapshot is created automatically before an
-            existing file is overwritten.
+            existing file is overwritten. Viewing and comparing backups never
+            changes a file.
           </div>
         ) : (
           backups.map((snapshot) => {
@@ -249,10 +272,30 @@ export function BackupPanel({
                 </div>
                 {isConfirming ? (
                   <div className="backup-confirm" role="alert">
-                    <span>
-                      Overwrite <strong>{snapshot.originalPath}</strong> with this
-                      snapshot? The current file is backed up first.
-                    </span>
+                    <div className="section-title-group">
+                      <strong>Replace the file on disk?</strong>
+                      <ScopeBadge scope="file" />
+                    </div>
+                    <DangerNotice title="This overwrites the current file">
+                      <p>
+                        <strong>{snapshot.originalPath}</strong> will be
+                        replaced with this snapshot's contents. This is an
+                        ordinary file edit: it does not reload, apply, or switch
+                        anything, and the running system keeps using the old
+                        settings until it reads the file again.
+                      </p>
+                      <p>
+                        A safety backup of the current contents is made first,
+                        so you can undo this by restoring that newer backup. If
+                        the safety backup cannot be created, the restore is
+                        refused.
+                      </p>
+                      <p>
+                        Only the file contents are restored. Ownership and other
+                        metadata are not changed; permissions are restored when
+                        SysDeck can do so and reported otherwise.
+                      </p>
+                    </DangerNotice>
                     <div className="permission-prompt-actions">
                       <button
                         type="button"
@@ -302,7 +345,13 @@ export function BackupPanel({
                   </div>
                 )}
                 {previewId === snapshot.id && preview && (
-                  <DiffView preview={preview} />
+                  <>
+                    <p className="plain-line muted-line">
+                      Preview only: this compares the snapshot with the current
+                      file and never restores or changes anything.
+                    </p>
+                    <DiffView preview={preview} />
+                  </>
                 )}
               </article>
             );

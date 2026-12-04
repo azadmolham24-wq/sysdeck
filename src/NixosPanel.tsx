@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ConceptHelp, DangerNotice, ErrorNotice, ScopeBadge } from "./Explain";
+import { CHANGE_SCOPES, explainOperation } from "./explanations";
 
 type NixConfigLayout = "traditional" | "flake" | "mixed";
 
@@ -78,11 +80,22 @@ function formatStatus(output: CommandOutput): string {
     : `exit code ${output.statusCode}`;
 }
 
-function parseIpcError(err: unknown): string {
-  if (typeof err === "object" && err !== null && "message" in err) {
-    return String((err as { message: unknown }).message);
+interface PanelError {
+  code: string | null;
+  message: string;
+  /** Extra plain-language context, shown above the technical detail. */
+  context?: string;
+}
+
+function parseIpcError(err: unknown): PanelError {
+  if (typeof err === "object" && err !== null) {
+    const obj = err as { code?: unknown; message?: unknown };
+    return {
+      code: typeof obj.code === "string" ? obj.code : null,
+      message: "message" in obj ? String(obj.message) : String(err),
+    };
   }
-  return String(err);
+  return { code: null, message: String(err) };
 }
 
 /** Configuration roots that `nixos-rebuild` may be pointed at. */
@@ -99,7 +112,7 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
   const [running, setRunning] = useState(false);
   const [dialog, setDialog] = useState<PendingOperation | null>(null);
   const [run, setRun] = useState<OperationRun | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PanelError | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
   const candidates = useMemo(() => switchableRoots(roots), [roots]);
@@ -109,7 +122,11 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
       const list = await invoke<GenerationInfo[]>("list_nixos_generations");
       setGenerations(list);
     } catch (err) {
-      setError(`Could not list generations: ${parseIpcError(err)}`);
+      setError({
+        ...parseIpcError(err),
+        context:
+          "The generation list could not be loaded, so it may be out of date. Nothing was changed.",
+      });
     }
   }, []);
 
@@ -130,7 +147,11 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
           : (first?.root.path ?? ""),
       );
     } catch (err) {
-      setError(`Could not list NixOS configurations: ${parseIpcError(err)}`);
+      setError({
+        ...parseIpcError(err),
+        context:
+          "No NixOS configuration roots could be listed. Nothing was changed.",
+      });
     } finally {
       setLoading(false);
     }
@@ -152,7 +173,10 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
       });
       setDialog(pending);
     } catch (err) {
-      setError(parseIpcError(err));
+      setError({
+        ...parseIpcError(err),
+        context: "Nothing was run; no system command was started.",
+      });
     } finally {
       setPreparing(false);
     }
@@ -179,7 +203,11 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
       await loadGenerations();
     } catch (err) {
       setDialog(null);
-      setError(parseIpcError(err));
+      setError({
+        ...parseIpcError(err),
+        context:
+          "The operation could not be confirmed. Do not assume the system changed; check the real output before retrying.",
+      });
     } finally {
       setRunning(false);
     }
@@ -188,15 +216,22 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
   const selectedRoot = candidates.find(
     (entry) => entry.root.path === target,
   );
+  const operationInfo = dialog
+    ? explainOperation(dialog.operation.kind)
+    : null;
 
   return (
     <section className="editor-area nixos-area" aria-label="NixOS System">
       <div className="nixos-header">
         <div className="nixos-title">
-          <strong>NixOS System</strong>
+          <div className="section-title-group">
+            <strong>NixOS System</strong>
+            <ConceptHelp concept="nixos" label="What is NixOS?" />
+          </div>
           <span className="nixos-subtitle">
-            Generations are read-only. Switch and rollback run only after you
-            confirm the exact command.
+            Browsing generations only reads information. Switching or rolling
+            back changes the whole computer, and only happens after you review
+            and confirm the exact command.
           </span>
         </div>
         <div className="nixos-actions">
@@ -215,17 +250,12 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
       </div>
 
       {error && (
-        <div className="error-bar" role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className="notice-dismiss"
-            onClick={() => setError(null)}
-            aria-label="Dismiss error"
-          >
-            ×
-          </button>
-        </div>
+        <ErrorNotice
+          code={error.code}
+          message={error.message}
+          context={error.context}
+          onDismiss={() => setError(null)}
+        />
       )}
 
       {status && (
@@ -244,16 +274,21 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
 
       {!inTauri && (
         <div className="explorer-muted">
-          Launch via Tauri to inspect generations and run system operations.
+          Launch SysDeck as a desktop app to inspect generations and run system
+          operations.
         </div>
       )}
 
       <div className="nixos-body">
         <article className="nixos-section">
           <div className="nixos-section-head">
-            <strong>System generations</strong>
+            <div className="section-title-group">
+              <strong>System generations</strong>
+              <ConceptHelp concept="generation" />
+            </div>
             <span className="nixos-note">
-              <code>nixos-rebuild list-generations --json</code> (read-only)
+              Reading this list is read-only.{" "}
+              <code>nixos-rebuild list-generations --json</code>
             </span>
           </div>
           {loading && generations.length === 0 ? (
@@ -284,12 +319,24 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
 
         <article className="nixos-section">
           <div className="nixos-section-head">
-            <strong>Controlled system operations</strong>
+            <div className="section-title-group">
+              <strong>Controlled system operations</strong>
+              <ScopeBadge scope="system" />
+              <ConceptHelp concept="nixos-rebuild" />
+            </div>
             <span className="nixos-note">
               Nothing runs until you confirm; elevation uses your normal
               <code> sudo </code> visibly.
             </span>
           </div>
+
+          <p className="plain-line">{CHANGE_SCOPES.system.plain}</p>
+          <p className="plain-line muted-line">
+            This is not an ordinary file edit: it changes installed software,
+            system services, and the boot menu for every user.{" "}
+            <strong>How to undo it:</strong>{" "}
+            {CHANGE_SCOPES.system.undo}
+          </p>
 
           {candidates.length === 0 ? (
             <div className="explorer-muted">
@@ -337,8 +384,9 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
               </div>
               {selectedRoot && selectedRoot.root.readOnly && (
                 <div className="nixos-note">
-                  {selectedRoot.root.path} is root-owned; the switch writes the
-                  new generation and boot entry as root.
+                  {selectedRoot.root.path} is owned by the system account
+                  (root). The switch writes the new generation and boot entry as
+                  root; your user does not gain ownership of these files.
                 </div>
               )}
             </>
@@ -361,10 +409,18 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
             )}
             {run.elevationDenied && (
               <div className="op-warning" role="alert">
-                sudo could not authenticate without a password, so nothing was
-                activated. Run <code>sudo -v</code> in the terminal panel (or
-                your own terminal) to authenticate visibly, then confirm the
-                operation again. SysDeck never asks for or handles your password.
+                <strong>This attempt did not authenticate.</strong> sudo could
+                not authenticate without a password, so this command did not
+                run. Run <code>sudo -v</code> in the terminal panel (or your own
+                terminal) to authenticate visibly, then confirm the operation
+                again. SysDeck never asks for or handles your password.
+              </div>
+            )}
+            {run.output.statusCode !== 0 && (
+              <div className="op-warning" role="alert">
+                <strong>This command did not finish successfully.</strong> Do not
+                assume the change took effect. The real stdout and stderr below
+                are the source of truth; nothing is hidden or summarized away.
               </div>
             )}
             <div className="op-output">
@@ -401,14 +457,26 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
             aria-labelledby="op-dialog-title"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 id="op-dialog-title">
-              {dialog.operation.kind === "rollback"
-                ? "Confirm system rollback"
-                : "Confirm system switch"}
+            <h2 id="op-dialog-title" className="op-dialog-title-row">
+              <span>
+                {dialog.operation.kind === "rollback"
+                  ? "Confirm system rollback"
+                  : "Confirm system switch"}
+              </span>
+              <ScopeBadge scope="system" />
             </h2>
 
+            {operationInfo && (
+              <DangerNotice title={operationInfo.title}>
+                <p>{operationInfo.plain}</p>
+                <p>
+                  <strong>How to undo it:</strong> {operationInfo.undo}
+                </p>
+              </DangerNotice>
+            )}
+
             <div className="op-dialog-block">
-              <span className="op-dialog-label">What this will do</span>
+              <span className="op-dialog-label">What the command itself reports</span>
               <p>{dialog.preview.description}</p>
             </div>
 
@@ -430,7 +498,9 @@ export function NixosPanel({ inTauri, onClose }: NixosPanelProps) {
                 mechanism, shown above. sudo never prompts inside SysDeck: if
                 credentials are not cached the command fails and the full error
                 is shown. Authenticate first with <code>sudo -v</code> in the
-                terminal panel.
+                terminal panel. Systems differ: if this command cannot
+                authenticate, it will not run at all rather than silently
+                falling back.
               </div>
             )}
 

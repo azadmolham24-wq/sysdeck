@@ -1,3 +1,6 @@
+import { AdvancedDetails } from "./Explain";
+import { explainDiagnostic } from "./explanations";
+
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
 export interface ValidationIssue {
@@ -36,6 +39,12 @@ const SEVERITY_LABEL: Record<DiagnosticSeverity, string> = {
   info: "Note",
 };
 
+const SEVERITY_MEANING: Record<DiagnosticSeverity, string> = {
+  error: "Likely broken: the program may reject this configuration.",
+  warning: "May not do what you expect, but it is not necessarily broken.",
+  info: "Extra context; no action is required.",
+};
+
 const SEVERITY_ORDER: Record<DiagnosticSeverity, number> = {
   error: 0,
   warning: 1,
@@ -62,14 +71,19 @@ export function TestReportPanel({ report }: { report: TestReport }) {
   const fileWord = fileCount === 1 ? "file" : "files";
 
   let summary: string;
+  let summaryDetail: string;
   if (report.issues.length === 0) {
-    summary = "No problems found. These checks cannot confirm the configuration works at runtime.";
+    summary = "No problems found by the checks that ran.";
+    summaryDetail =
+      "That means the text passed these structural checks. It does not prove the settings are correct or that the program will accept them, and nothing was applied or reloaded.";
   } else {
     const parts: string[] = [];
     if (report.errorCount > 0) parts.push(`${report.errorCount} error${report.errorCount === 1 ? "" : "s"}`);
     if (report.warningCount > 0) parts.push(`${report.warningCount} warning${report.warningCount === 1 ? "" : "s"}`);
     if (report.infoCount > 0) parts.push(`${report.infoCount} note${report.infoCount === 1 ? "" : "s"}`);
-    summary = `Found ${parts.join(", ")} in ${fileCount} ${fileWord}.`;
+    summary = `The checks found ${parts.join(", ")} in ${fileCount} ${fileWord}.`;
+    summaryDetail =
+      "Errors are likely to stop the config from working; warnings may still work. Each finding keeps the checker's original wording under “Technical details”.";
   }
 
   return (
@@ -86,7 +100,9 @@ export function TestReportPanel({ report }: { report: TestReport }) {
         </span>
       </header>
 
-      <p className="test-report-summary">{summary}</p>
+      <p className="test-report-summary">
+        {summary} <span className="test-report-summary-detail">{summaryDetail}</span>
+      </p>
 
       <ul className="test-file-list">
         {report.files.map((file) => (
@@ -95,7 +111,7 @@ export function TestReportPanel({ report }: { report: TestReport }) {
             <span className="test-file-validators">
               {file.validators.length > 0
                 ? `checked by ${file.validators.map((v) => v.name).join(", ")}`
-                : "no validator matched this file"}
+                : "not checked: SysDeck has no checker for this file type"}
             </span>
           </li>
         ))}
@@ -103,27 +119,45 @@ export function TestReportPanel({ report }: { report: TestReport }) {
 
       {shownIssues.length > 0 && (
         <ul className="test-issue-list">
-          {shownIssues.map((issue, index) => (
-            <li
-              key={`${issue.file}:${issue.validatorId}:${issue.line ?? "none"}:${index}`}
-              className={`test-issue sev-${issue.severity}`}
-            >
-              <span className="test-severity">{SEVERITY_LABEL[issue.severity]}</span>
-              <span className="test-location" title={issue.file}>
-                {issueLocation(issue)}
-                {issue.column !== null ? `, column ${issue.column}` : ""}
-              </span>
-              <span className="test-message">{issue.message}</span>
-              <span className="test-validator">{issue.validatorName}</span>
-            </li>
-          ))}
+          {shownIssues.map((issue, index) => {
+            const explained = explainDiagnostic(issue.message);
+            return (
+              <li
+                key={`${issue.file}:${issue.validatorId}:${issue.line ?? "none"}:${index}`}
+                className={`test-issue sev-${issue.severity}`}
+              >
+                <span
+                  className="test-severity"
+                  title={SEVERITY_MEANING[issue.severity]}
+                >
+                  {SEVERITY_LABEL[issue.severity]}
+                </span>
+                <span className="test-location" title={issue.file}>
+                  {issueLocation(issue)}
+                  {issue.column !== null ? `, column ${issue.column}` : ""}
+                </span>
+                <div className="test-message">
+                  <span>{explained.plain}</span>
+                  {explained.technical !== explained.plain && (
+                    <AdvancedDetails summary="Technical details">
+                      <code className="plain-error-tech">
+                        {explained.technical}
+                      </code>
+                    </AdvancedDetails>
+                  )}
+                </div>
+                <span className="test-validator">{issue.validatorName}</span>
+              </li>
+            );
+          })}
         </ul>
       )}
 
       <p className="test-disclaimer">
-        These checks only read the open buffer. Passing them does not guarantee the
-        configuration works at runtime, and nothing here was applied, reloaded, or
-        switched.
+        These checks only read the text in the open editor tab. Passing them does
+        not guarantee the configuration works at runtime, and nothing here was
+        applied, reloaded, or switched. Test results describe problems in the
+        file, not changes to your system.
       </p>
     </section>
   );
